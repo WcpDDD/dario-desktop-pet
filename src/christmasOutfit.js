@@ -1,4 +1,5 @@
 import * as PIXI from 'pixi.js';
+import { shadeBelly } from './star.js';
 
 /**
  * 🎭 达里奥 Live2D 插件化皮肤引擎（真实 UV 贴图热切换 + 可配置 3D 头饰 + 氛围粒子）
@@ -52,6 +53,9 @@ export class DarioSkinManager {
   constructor(parentContainer) {
     this.l2dModel = null;
     this.defaultTexture = null;
+    this.girth = 0;
+    this.starTexture = null;
+    this.starSource = null;
     this.registry = new Map();
     this.orderedIds = [];
     this.activeSkinId = 'christmas';
@@ -268,14 +272,42 @@ export class DarioSkinManager {
     this.setSkin(on ? 'christmas' : 'default', withBounce);
   }
 
+  setGirth(girth) {
+    if (this.girth === girth) return;
+    this.girth = girth;
+    this.starSource = null;
+    this._applyActiveSkinNow(false);
+  }
+
+  _textureFor(skin) {
+    const raw = skin.textureUrl ? this.skinTextures.get(skin.id)?.tex || this.defaultTexture : this.defaultTexture;
+    if (!this.girth || !raw?.valid || skin.source !== 'builtin') return raw;
+    const source = raw.baseTexture.resource?.source;
+    if (!source || source.width !== 2048 || source.height !== 1024) return raw;
+    if (this.starSource === raw) return this.starTexture;
+    const canvas = this.starCanvas ??= document.createElement('canvas');
+    canvas.width = source.width;
+    canvas.height = source.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(source, 0, 0);
+    shadeBelly(ctx, this.girth);
+    // 所有阶段只复用一张临时纹理，原图始终可直接恢复。
+    if (!this.starTexture) this.starTexture = PIXI.Texture.from(canvas);
+    else {
+      // Cubism 直接复用已有 GL 句柄。释放旧上传后，下一帧才会读取更新过的画布。
+      this.starTexture.baseTexture.dispose();
+      this.starTexture.baseTexture.update();
+    }
+    this.starSource = raw;
+    return this.starTexture;
+  }
+
   _applyActiveSkinNow(triggerBounce) {
     const skin = this.getActiveSkin();
 
     // 1. 热替换 Live2D 主 UV 纹理（Live2DModel._render 每帧自动绑定 l2dModel.textures[0]）
     if (this.l2dModel && Array.isArray(this.l2dModel.textures) && this.l2dModel.textures.length > 0) {
-      const targetTex = !skin.textureUrl
-        ? this.defaultTexture
-        : this.skinTextures.get(skin.id)?.tex || this.defaultTexture;
+      const targetTex = this._textureFor(skin);
       if (targetTex && targetTex.valid && this.l2dModel.textures[0] !== targetTex) {
         this.l2dModel.textures[0] = targetTex;
       }
@@ -349,7 +381,7 @@ export class DarioSkinManager {
 
     // 异步纹理加载完成后自动切换生效
     if (this.l2dModel && skin.textureUrl) {
-      const targetTex = this.skinTextures.get(skin.id)?.tex;
+      const targetTex = this._textureFor(skin);
       if (targetTex && targetTex.valid && this.l2dModel.textures[0] !== targetTex) {
         this.l2dModel.textures[0] = targetTex;
       }

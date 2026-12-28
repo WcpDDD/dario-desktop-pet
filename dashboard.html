@@ -26,6 +26,7 @@
         <button class="dtab active" data-tab="plugins">🔌 手动安装 Agent Hook</button>
         <button class="dtab" data-tab="skins">👗 皮肤插件 (<span id="tab-skin-count">2</span>)</button>
         <button class="dtab" data-tab="queues">📋 实时队列 (<span id="tab-q-counts">0 / 0</span>)</button>
+        <button class="dtab" data-tab="growth">🍉 养成 · <span id="tab-max">–</span></button>
         <button class="dtab" data-tab="settings">⚙ 阈值与桌宠设置</button>
       </nav>
 
@@ -66,7 +67,7 @@
           <div class="banner-info">
             <div>
               <strong>插件化 Agent Hook 管理器</strong>
-              <p>自由手动安装或卸载每个 Agent 的监听 Hook（仅监听开始/结束，异步上报到 <code>127.0.0.1:<span id="lbl-port">47821</span></code>，无损合并且自动留存 <code>.dario.bak</code>）。</p>
+              <p>自由手动安装或卸载每个 Agent 的监听 Hook（监听任务和子代理的开始与结束，异步上报到 <code>127.0.0.1:<span id="lbl-port">47821</span></code>，无损合并且自动留存 <code>.dario.bak</code>）。</p>
             </div>
             <div class="banner-actions">
               <button class="btn btn-sm btn-accent" id="btn-install-detected">✨ 一键安装已检测到</button>
@@ -130,12 +131,65 @@
           </div>
         </section>
 
+        <section class="panel" id="panel-growth">
+          <div class="growth-header" aria-live="polite">
+            <div>
+              <h2 id="growth-title">正在读取成长记录…</h2>
+              <span class="muted" id="growth-stats"></span>
+            </div>
+            <div>
+              <strong id="growth-limit"></strong>
+              <span class="muted" id="growth-next"></span>
+            </div>
+          </div>
+          <div class="growth-track"><div id="growth-fill"></div></div>
+          <div class="growth-label">
+            <h3>体型变化 <button class="btn btn-sm" id="play-overload" title="试播炸肚和后续查岗，不加任务、不计成长">▶ 试播过载</button></h3>
+            <span>点一档预览 8 秒，试播时也会换成这档口气</span>
+          </div>
+          <div id="growth-stages"></div>
+          <p class="muted">主任务完成吃 1 份，子代理有归队再加 1 份。肚子越大，白色星芒中间的洞也越大。模拟任务不计成长。</p>
+          <div class="growth-label">
+            <h3 id="quip-scenes">骚话试播</h3>
+            <span>再点一次换句骚话</span>
+          </div>
+          <div class="growth-label">
+            <h3>炸肚之后
+              <button class="btn btn-sm" id="play-roll-call" title="在桌宠上重播，不会创建任务">▶ 风控查多开</button>
+              <button class="btn btn-sm" id="play-reset" title="点按钮龙头上的 Tibo 重置键，不影响真实额度">▶ 按钮龙重置</button>
+            </h3>
+          </div>
+          <div class="growth-label" id="dragon-meals">
+            <h3>按钮龙送单
+              <button class="btn btn-sm" data-feed="codex">▶ Codex 派单</button>
+              <button class="btn btn-sm" data-feed="chatgpt" title="试播 ChatGPT 派来一单">▶ GPT 派单</button>
+              <button class="btn btn-sm" data-feed="codex-cli" title="试播 Codex CLI 派来一单">▶ CLI 派单</button>
+              <button class="btn btn-sm" data-feed="batch" title="试播 Codex、ChatGPT 和 Codex CLI 接连派单">▶ 连来 3 单</button>
+              <button class="btn btn-sm" data-feed="ten" title="同一入口先塞六颗，再塞四颗。混沌模式按入口分盘">▶ 连来 10 单</button>
+              <button class="btn btn-sm" data-feed="feast" title="连播投喂、炸肚、风控点名和重置">▶ 喂到炸</button>
+            </h3>
+            <span>只试播，不加任务</span>
+          </div>
+          <div class="growth-label">
+            <h3>
+              <label for="dragon-play">龙娘点播</label>
+              <select id="dragon-play"></select>
+              <button class="btn btn-sm" id="play-dragon">▶ 试播</button>
+            </h3>
+            <span>按 Esc 结束试播</span>
+          </div>
+          <div class="growth-label"><h3>打工成就 <span id="award-count"></span></h3><span>每项累计 1、3、8 次解锁纪念品</span></div>
+          <div id="awards"></div>
+          <p class="muted">按钮龙接 Codex、CLI 和 ChatGPT 的单，大肥鱼接 DSH 的单。两人轮流上场，同一入口的龙龙任务一盘最多 6 颗。子代理跟主任务走，ChatGPT 需要客户端主动上报。养到 24 份后，第二个子代理开工或炸肚收尾会引来风控。点完名还有龙龙的单，就按她头上的红帽看谁被重置。</p>
+        </section>
+
         <!-- Tab 2: 实时队列 & 联调测试 -->
         <section class="panel" id="panel-queues">
           <div class="sim-bar">
             <button class="btn btn-accent" id="btn-sim-start">+ 模拟任务开始</button>
             <button class="btn btn-green" id="btn-sim-end">✓ 模拟任务完成</button>
-            <button class="btn" id="btn-sim-5">🍉 塞满 5 个西瓜肚测试</button>
+            <button class="btn" id="btn-sim-team">模拟子代理</button>
+            <button class="btn" id="btn-sim-full">🍉 模拟满载</button>
             <button class="btn btn-danger" id="btn-clear-q">清空队列</button>
           </div>
 
@@ -150,8 +204,8 @@
 
             <div class="card">
               <div class="q-head">
-                <h3>已完成队列（Claude Logo 吐出）<span class="badge done" id="q-done-count">0</span></h3>
-                <span class="muted">按快捷键弹出并跳转对应会话</span>
+                <h3>已完成队列<span class="badge done" id="q-done-count">0</span></h3>
+                <span class="muted">按快捷键跳转会话</span>
               </div>
               <div class="q-list" id="q-done-list"></div>
             </div>
@@ -195,18 +249,28 @@
             </div>
 
             <div class="field">
-              <label>🍑 任务进出模式（也可以在达里奥脚下快捷栏一键切换）</label>
+              <label for="sel-task-flow-mode">🍑 任务进出模式（也可以在达里奥脚下快捷栏一键切换）</label>
               <select id="sel-task-flow-mode">
                 <option value="normal">🟠 正常模式（嘴进 → 屁股 Claude Logo 吐出）</option>
-                <option value="reverse">🍑 倒车模式（屁股塞入 → 嘴巴反胃吐出 · 大肥鱼低身塞屁股）</option>
+                <option value="reverse">🍑 倒车模式（屁股塞入 → 嘴巴反胃吐出）</option>
                 <option value="logo_loop">🔁 单口吞吐（屁股塞入 → 屁股吐出）</option>
                 <option value="chaos">🎲 混沌随机（每次任务进出随机挑嘴或屁股）</option>
               </select>
+              <div class="row feed-tests">
+                <button class="btn btn-pop" id="btn-test-dsh" title="加入一单模拟 DSH 任务">🐟 大肥鱼硬塞</button>
+                <button class="btn btn-green" id="btn-test-dragon" title="加入一单模拟 Codex 任务，连点可以拼盘">🐉 按钮龙硬塞</button>
+                <span class="muted">每次加 1 单模拟任务，不计成长</span>
+              </div>
             </div>
 
             <div class="field">
               <label>桌宠缩放比例：<strong id="lbl-scale">92%</strong>（也可直接在达里奥身上滚轮缩放）</label>
-              <input type="range" id="rng-scale" min="0.5" max="1.45" step="0.05" value="0.92" />
+              <input type="range" id="rng-scale" min="0.5" max="1.45" step="0.01" value="0.92" />
+            </div>
+
+            <div class="field">
+              <label for="rng-session-scale">会话显示大小 <strong id="lbl-session-scale">100%</strong>（桌宠上按住 Option 滚轮调整）</label>
+              <input type="range" id="rng-session-scale" min="0.75" max="1.5" step="0.05" value="1" />
             </div>
 
             <label class="switch-row">
@@ -228,7 +292,7 @@
             <h3 class="settings-section-title">🍉 西瓜肚 &amp; 💥 过载炸肛阈值配置</h3>
 
             <div class="field">
-              <label>🍉 西瓜肚极限阈值：<strong id="lbl-watermelon-max">5</strong> 个并发任务（肚皮撑到最大满载状态）</label>
+              <label>🍉 基础肚量 <strong id="lbl-watermelon-max">5</strong> 格 · <span id="effective-max"></span></label>
               <input type="range" id="rng-watermelon-max" min="2" max="8" step="1" value="5" />
             </div>
 
@@ -238,7 +302,7 @@
             </label>
 
             <div class="field">
-              <label>💥 过载炸肛触发阈值：<strong id="lbl-overload-threshold">6</strong> 个并发任务（达到该并发数立即触发炸肛）</label>
+              <label>💥 基础过载阈值 <strong id="lbl-overload-threshold">6</strong> 单 · <span id="effective-threshold"></span></label>
               <input type="range" id="rng-overload-threshold" min="3" max="12" step="1" value="6" />
             </div>
 
@@ -254,7 +318,6 @@
 
             <div class="row" style="margin-top:12px;">
               <button class="btn btn-accent" id="btn-save-settings">保存设置并立即生效</button>
-              <button class="btn" id="btn-test-dsh" style="background:linear-gradient(135deg,#2563eb,#0ea5e9);color:#fff;border:none;">🐟 测试大肥鱼硬塞</button>
               <button class="btn btn-danger" id="btn-test-overload">💥 立即测试过载炸肛</button>
               <span class="save-msg" id="save-msg"></span>
             </div>

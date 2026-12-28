@@ -19,10 +19,38 @@
         font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
       }
       #pet-canvas {
+        position: relative;
         width: 100%;
         height: 100%;
         display: block;
       }
+      #dock-capacity { color: #ffdbab; background: #fb923c24; font-variant-numeric: tabular-nums; }
+      #dock-capacity.quiet { color: #c1b4fc; background: #a18afa33; }
+      #pet-growth {
+        position: fixed;
+        width: 174px;
+        padding: 12px;
+        background: rgba(18, 21, 30, .96);
+        color: #fff7ed;
+        font-size: 12px;
+        border: 1px solid #ffb87877;
+        border-radius: 14px;
+        box-shadow: 0 8px 20px #0004;
+        z-index: 35;
+      }
+      #pet-growth output { float: right; color: #ffbd82; font-weight: 700; }
+      #pet-growth progress { width: 100%; height: 6px; margin: 9px 0 4px; accent-color: #fc9963; }
+      #pet-growth small { color: #c4cbdb; font-size: 11px; }
+      #pet-growth p { margin: 10px 0; }
+      #pet-growth #pet-quiet { width: 100%; margin-bottom: 9px; }
+      #pet-growth .scene-plays { margin-bottom: 6px; color: #ffdbab; }
+      #pet-growth .scene-plays button, #pet-growth #play-overload { color: #ffdbab; }
+      #pet-growth .scene-plays [data-feed] { color: #aff6dc; padding: 5px 3px; }
+      #pet-growth div { display: flex; gap: 5px; }
+      #pet-growth button { flex: auto; padding: 5px 6px; }
+      #pet-growth .preview-tools button { padding-inline: 3px; }
+      #pet-growth [data-feed="feast"] { color: #aff6dc; }
+      .hover-dock { width: max-content; }
       .mini-toast {
         position: fixed;
         top: 10px;
@@ -45,6 +73,14 @@
         text-overflow: ellipsis;
         z-index: 25;
       }
+      .quip-bubble.show ~ .mini-toast.show {
+        left: auto;
+        right: 10px;
+        max-width: calc(50vw - 123px);
+        white-space: normal;
+        text-align: center;
+        border-radius: 14px;
+      }
       .mini-toast.show {
         opacity: 1;
         transform: translateY(0);
@@ -53,6 +89,8 @@
       /* 达里奥骚话漫画气泡（以底边锚定在头顶上方，多行时自动向上生长，绝不遮挡人物！） */
       .quip-bubble {
         position: fixed;
+        white-space: pre-line;
+        text-wrap: balance;
         left: 184px;
         top: 90px;
         transform: translate(-50%, calc(-100% + 6px)) scale(0.92);
@@ -72,7 +110,7 @@
         transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
         z-index: 20;
       }
-      .quip-bubble.dsh-compact {
+      .quip-bubble.feed-compact {
         max-width: 196px;
         padding: 6px 10px;
         font-size: 11.5px;
@@ -292,6 +330,7 @@
       <ol class="guide-steps">
         <li>Agent 开始干活 → 嘴巴吞下存进 <strong>西瓜肚</strong></li>
         <li>任务跑完 → <strong>Claude Logo 张开吐出</strong> 绿色完成胶囊</li>
+        <li>完成主任务长肚量，点脚下的 <strong>肚量</strong> 看满级体型</li>
         <li>随时按 <span class="guide-kbd" id="guide-kbd">⌘⇧J</span>（或直接点胶囊）→ <strong>弹出并直达该 Agent 会话</strong> ⚡</li>
       </ol>
       <div class="guide-actions">
@@ -300,10 +339,30 @@
       </div>
     </div>
     <div class="quip-bubble" id="quip-bubble"></div>
+    <section hidden id="pet-growth" aria-label="肚量与成长">
+      <output></output><strong></strong>
+      <progress max="1" aria-label="当前养成进度"></progress><small></small>
+      <p></p>
+      <button class="dock-btn" id="pet-quiet"></button>
+      <div class="scene-plays">
+        <button class="dock-btn" id="play-roll-call" title="重播风控查多开，不会创建任务">▶ 查多开</button>
+        <button class="dock-btn" id="play-reset" title="点按钮龙头上的 Tibo 重置键，不影响真实额度">▶ 按钮龙重置</button>
+      </div>
+      <div class="scene-plays" role="group" aria-label="按钮龙送单试播">
+        <button class="dock-btn" data-feed="codex" title="试播 Codex 派来一单，按钮龙把任务塞给达里奥">▶ 来一单</button>
+        <button class="dock-btn" data-feed="batch" title="试播三单接连开工，按钮龙端一盘连塞三颗任务球">▶ 连来 3 单</button>
+      </div>
+      <div class="preview-tools">
+        <button class="dock-btn" id="play-overload" title="只试播，不加任务、不计成长">▶ 试播过载</button>
+        <button class="dock-btn" data-feed="feast" title="试播按钮龙硬塞、炸肚、点名和重置，不加任务">喂到炸</button>
+        <button class="dock-btn" id="pet-preview"></button>
+      </div>
+    </section>
     <div class="mini-toast" id="mini-toast"></div>
     <div class="zoom-pill" id="zoom-pill">92%</div>
     <div class="hover-dock" id="hover-dock">
-      <button class="dock-btn" id="dock-hooks" title="打开控制中心与手动安装各 Agent Hook">🔌 Hook/控制</button>
+      <button class="dock-btn" id="dock-hooks" title="打开控制中心与手动安装各 Agent Hook">🔌 控制</button>
+      <button class="dock-btn" id="dock-capacity" aria-controls="pet-growth" aria-expanded="false" disabled>肚量</button>
       <button class="dock-btn pop" id="dock-pop" title="弹出队首已完成任务并切回会话 (⌘⇧J)">⚡ 弹出</button>
       <button class="dock-btn" id="dock-quip" title="戳达里奥蹦一句骚话">💬 骚话</button>
       <button class="dock-btn" id="dock-flow" title="点击切换任务进出模式：正常 / 倒车(屁股进嘴出) / 单口吞吐(屁股进出) / 混沌随机">🟠 正常</button>

@@ -31,6 +31,12 @@ pub fn dario_custom_plugins_dir() -> PathBuf {
 pub enum HookEventKind {
     Start,
     End,
+    Interrupt,
+    RateLimit,
+    AccountHold,
+    Failure,
+    ChildStart,
+    ChildEnd,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -54,6 +60,8 @@ pub struct FocusTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookPayload {
+    pub child_id: Option<String>,
+    pub turn_id: Option<String>,
     pub agent: String,
     pub event: HookEventKind,
     pub session_id: Option<String>,
@@ -100,6 +108,22 @@ pub fn agent_visual_meta(agent_id: &str) -> AgentVisualMeta {
             code: "CX".into(),
             emoji: "🟢".into(),
             hex: "#10b981".into(),
+        },
+        "codex-cli" => AgentVisualMeta {
+            id: "codex-cli".into(),
+            name: "Codex CLI".into(),
+            short: "CLI".into(),
+            code: ">_".into(),
+            emoji: "🟢".into(),
+            hex: "#087764".into(),
+        },
+        "chatgpt" => AgentVisualMeta {
+            id: "chatgpt".into(),
+            name: "ChatGPT".into(),
+            short: "GPT".into(),
+            code: "GPT".into(),
+            emoji: "🟢".into(),
+            hex: "#0d9488".into(),
         },
         "gemini-cli" | "gemini" => AgentVisualMeta {
             id: "gemini-cli".into(),
@@ -163,7 +187,25 @@ pub fn agent_visual_meta(agent_id: &str) -> AgentVisualMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChildTask {
+    pub id: String,
+    pub role: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<HookEventKind>,
+    #[serde(default)]
+    pub followup: bool,
+    #[serde(default)]
+    pub children: Vec<ChildTask>,
+    #[serde(skip)]
+    pub turn_id: Option<String>,
+    #[serde(skip)]
+    pub rewardable: bool,
     pub id: String,
     pub agent: String,
     pub visual: AgentVisualMeta,
@@ -210,12 +252,18 @@ fn default_task_flow_mode() -> String {
     "normal".to_string()
 }
 
+fn default_session_scale() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub hotkey: String,
     pub pop_order: PopOrder,
     pub pet_scale: f64,
+    #[serde(default = "default_session_scale")]
+    pub session_scale: f64,
     pub sfx_enabled: bool,
     pub click_through: bool,
     #[serde(default = "default_true")]
@@ -261,6 +309,8 @@ impl AppSettings {
     }
 
     pub fn normalize(&mut self) {
+        self.pet_scale = self.pet_scale.clamp(0.5, 1.45);
+        self.session_scale = self.session_scale.clamp(0.75, 1.5);
         self.watermelon_max = self.watermelon_max.clamp(2, 8);
         self.overload_threshold = self.overload_threshold.clamp(3, 12);
         if self.overload_threshold < self.watermelon_max {
@@ -285,6 +335,7 @@ impl Default for AppSettings {
             hotkey: DEFAULT_HOTKEY.to_string(),
             pop_order: PopOrder::Fifo,
             pet_scale: 0.92,
+            session_scale: default_session_scale(),
             sfx_enabled: true,
             click_through: true,
             quips_enabled: true,
@@ -301,6 +352,20 @@ impl Default for AppSettings {
     }
 }
 
+#[test]
+fn session_scale_is_independent_and_compatible_with_saved_settings() {
+    let mut saved = serde_json::to_value(AppSettings::default()).unwrap();
+    saved.as_object_mut().unwrap().remove("sessionScale");
+    saved["petScale"] = serde_json::json!(0.8);
+    let mut settings: AppSettings = serde_json::from_value(saved).unwrap();
+    assert_eq!(settings.session_scale, 1.0);
+    settings.session_scale = 1.5;
+    let json = serde_json::to_string(&settings).unwrap();
+    let restored: AppSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.session_scale, 1.5);
+    assert_eq!(restored.pet_scale, 0.8);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPluginStatus {
@@ -310,6 +375,7 @@ pub struct AgentPluginStatus {
     pub config_path: String,
     pub detected: bool,
     pub installed: bool,
+    pub needs_update: bool,
     pub source: String, // "builtin" | "custom"
     pub visual: AgentVisualMeta,
     pub hook_events: Vec<String>,

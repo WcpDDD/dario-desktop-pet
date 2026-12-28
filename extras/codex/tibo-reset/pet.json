@@ -1,0 +1,6 @@
+{
+  "id": "tibo-reset",
+  "displayName": "Tibo Reset",
+  "description": "活儿一来就按自己，电量一满就下班。原创红色重置键，纯动画，不影响额度。",
+  "spritesheetPath": "spritesheet.webp"
+}

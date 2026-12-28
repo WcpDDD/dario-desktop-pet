@@ -1,0 +1,186 @@
+.dragon-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.dragon-stage > * {
+  position: absolute;
+  transform-origin: 0 0;
+}
+.dragon-actor {
+  width: 200px;
+  height: 200px;
+  background-repeat: no-repeat;
+  filter: drop-shadow(1px 4px 3px #36132a50);
+}
+.dragon-actor button {
+  position: absolute;
+  left: 32%;
+  top: 1%;
+  width: 34%;
+  height: 18%;
+  transform: rotate(-12deg);
+  border-radius: 55%;
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.dragon-actor button:enabled {
+  pointer-events: auto;
+  cursor: pointer;
+  animation: ready-key 1.3s ease-in-out alternate infinite;
+}
+.dragon-actor button:enabled:hover, .dragon-actor button:focus-visible {
+  outline: 2px solid #ffe086;
+  background: #fff2b535;
+}
+@keyframes ready-key { to { box-shadow: 0 0 9px 2px #ffec81cc; } }
+.dragon-line {
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 174px;
+  white-space: pre-line;
+  text-wrap: balance;
+  padding: 6px 10px;
+  font: 600 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  text-align: center;
+  color: #1e3a8a;
+  background: linear-gradient(#f0f9ff, #dbeafe);
+  border: 1.5px solid #3b82f6;
+  border-radius: 14px;
+  box-shadow: 0 3px 9px #1e40af38;
+}
+.dragon-line::after {
+  content: "";
+  position: absolute;
+  left: 48%;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  background: #dbeafe;
+  border-right: 1.5px solid #3b82f6;
+  border-bottom: 1.5px solid #3b82f6;
+  transform: rotate(45deg);
+}
+.dragon-line.at-hand::after {
+  left: -5px;
+  bottom: calc(50% - 5px);
+  background: #e6f2ff;
+  transform: rotate(135deg);
+}
+.reset-meter {
+  box-sizing: border-box;
+  width: 138px;
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto 1fr 34px;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 12px;
+  font: 800 12px/1.08 system-ui;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 3px 0 #172537, 0 7px 10px #1b10274d;
+  background: #122b33;
+  color: #f1fff7;
+  border: 1px solid #87f9ce;
+}
+.reset-meter em { color: #70ffc0; font-style: normal; text-align: right; }
+.reset-meter span { background: #405665; border-radius: 2px; overflow: hidden; }
+.reset-meter i {
+  height: 8px;
+  display: block;
+  background: repeating-linear-gradient(90deg, #6dffbf 0 7px, #132f34 7px 9px);
+}
+.reset-ticket {
+  position: absolute;
+  width: 96px;
+  transform: translate(-50%, -4%) scale(var(--size)) rotate(7deg);
+  transform-origin: 50% 4%;
+  animation: print-ticket .36s ease-out;
+  color: #4a2530;
+  text-align: center;
+  font: 700 12px/1.25 system-ui;
+  background: linear-gradient(#955734, #ffdcaa 10%, #fff6dc 37%, #fffce3);
+  border-radius: 50% 50% 2px 2px / 9px 9px 2px 2px;
+  padding: 8px 0 5px;
+  filter: drop-shadow(2px 4px 4px #4810237d);
+}
+.reset-ticket::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 5px;
+  background: linear-gradient(135deg, #fffce3 50%, transparent 51%) 0 0 / 8px 8px;
+}
+.reset-ticket b { display: block; font: 900 15px Georgia, serif; padding-bottom: 3px; margin: 0 6px 4px; border-bottom: 1px dashed #8e664e; }
+.reset-ticket strong { display: block; color: #c83529; font-size: 19px; font-variant-numeric: tabular-nums; }
+@keyframes print-ticket {
+  from { clip-path: inset(0 0 100%); }
+  to { clip-path: inset(0 0 -8px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dragon-stage * { animation: none !important; }
+}
+
+/* 逐颗标来源，混合来单也能认出谁派了哪一单。 */
+.dragon-platter {
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid #271f30;
+  background: radial-gradient(ellipse, #78758c 0 44%, #e4e4ef 50% 62%, #353244 68%);
+  box-shadow: 0 2px #898a9b, 0 3px #231f30, 0 5px 4px #28192e50;
+}
+.dragon-ball {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  font: 900 13px/1 system-ui;
+  color: white;
+  text-shadow: 0 1px 2px #003e44;
+  border-radius: 50%;
+  background: radial-gradient(circle at 31% 21%, #ecfffc 0 6%, transparent 12%),
+    radial-gradient(circle at 56% 90%, #76fff1, #098067 46%, #12cfa4 83%);
+  box-shadow: inset 0 0 4px 2px #c1fff7, 0 2px 3px #012a35aa, 0 0 10px #80ffe8a0;
+}
+.dragon-ball[hidden] { display: none; }
+#dragon-feed:is([data-beat="enter"], [data-beat="offer"], [data-beat="windup"]) .dragon-ball { z-index: 1; }
+.dragon-ball[data-source="chatgpt"] {
+  border-radius: 45% 45% 45% 12%;
+  font-size: 11px;
+  letter-spacing: -.25px;
+}
+.dragon-ball[data-source="codex-cli"] {
+  height: 29px;
+  border-radius: 7px;
+  background: linear-gradient(#194041, #07191f);
+  color: #8ffac1;
+  font: 900 16px/1 monospace;
+}
+.dragon-heart {
+  font: 900 27px/1 system-ui;
+  color: #fc4760;
+  -webkit-text-stroke: 1.4px #fff7dc;
+  filter: drop-shadow(0 2px 1px #54233b7a);
+}
+.dragon-smack {
+  font: 1000 26px/1.25 system-ui;
+  color: white;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 5px #64262a;
+  filter: drop-shadow(-2px 2px #ff984a);
+}
+.dragon-smack::before {
+  content: "";
+  position: absolute;
+  inset: 45% 92% auto auto;
+  width: 15px;
+  height: 3px;
+  transform: rotate(16deg);
+  background: #ffefb6;
+  box-shadow: 3px -9px #ffefb6;
+}

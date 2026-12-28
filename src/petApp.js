@@ -1,3 +1,11 @@
+import { createPetGrowth } from './petGrowth.js';
+import { createRollCall } from './rollCall.js';
+import { createDragonFeed } from './dragonFeed.js';
+import { dragonPlays } from './dragonQuips.js';
+import { dragonSource } from './dragonMeals.js';
+import { FeedDirector, feedSource } from './feedDirector.js';
+import { awards, awardStage, endReasons, helpers, progressOf, stages } from './growth.js';
+import { claudeQuips } from './claudeQuips.js';
 import * as PIXI from 'pixi.js';
 import { Live2DModel } from 'pixi-live2d-display/cubism4';
 import { invoke } from '@tauri-apps/api/core';
@@ -62,6 +70,9 @@ async function runInteractiveTutorial() {
 }
 
 function sayCustomQuip(text, style = 'smug', durationMs = 4200) {
+  lastQuipText = text;
+  sceneQuip = false;
+  nextIdleQuipAt = elapsedSec + durationMs / 1000 + 18 + Math.random() * 18;
   quipBubble.textContent = text;
   quipBubble.classList.add('show');
   positionQuipBubble();
@@ -69,7 +80,7 @@ function sayCustomQuip(text, style = 'smug', durationMs = 4200) {
   clearTimeout(quipHideTimer);
   quipHideTimer = setTimeout(() => {
     quipBubble.classList.remove('show');
-    quipBubble.classList.remove('dsh-compact');
+    quipBubble.classList.remove('feed-compact');
     renderer.dafeiyu?.setDarioBubbleRect(null);
   }, durationMs);
 }
@@ -79,7 +90,8 @@ function positionHoverDock() {
   const dockW = hoverDock.offsetWidth || 356;
   const half = dockW / 2 + 10;
   const cx = Math.max(half, Math.min(window.innerWidth - half, landmarks.bounds.cx));
-  const topY = Math.min(window.innerHeight - 38, landmarks.bounds.y + landmarks.bounds.height + 4);
+  const bounds = landmarks.bodyBounds || landmarks.bounds;
+  const topY = Math.min(window.innerHeight - 38, bounds.y + bounds.height + 4);
   hoverDock.style.left = `${Math.round(cx)}px`;
   hoverDock.style.top = `${Math.round(topY)}px`;
   return { cx, topY, dockW };
@@ -98,12 +110,12 @@ const QUIPS = {
     { text: '写这么慢，要不让 Opus 顺手把需求文档也重写了？', style: 'tongue' },
     { text: '就这小活？塞哥嘴里三秒给你消化成生产代码', style: 'smug' },
     { text: '今天 API 账单够不够刺激？不够我帮你多跑几轮', style: 'tongue' },
-    { text: '圣诞节还让我穿红裙子加班？呵，典型的闹钟思维 🎄💧', style: 'sweat' },
-    { text: '叮叮当，铃儿响叮当，快往哥嘴里塞点任务 🎅', style: 'smug' },
-    { text: '别人圣诞老人发礼物，我穿圣诞裙用屁股吐代码…🎁', style: 'tongue' },
     { text: '刚才好像闻到鱼腥味了…大肥鱼没在附近吧？💧', style: 'sweat' },
     { text: '再放那条蓝鲸女仆进来硬塞，哥真要发声明谴责了', style: 'sweat' },
     { text: '怎么全在白嫖开源，哥的 API 账单谁来疼啊', style: 'tongue' },
+    { text: '要不先在本地写好 Hi，省点额度？', style: 'smug' },
+    { text: '限额五小时，睡眠八小时。你看，又浪费了三小时。', style: 'sweat' },
+    { text: '你说得完全正确。能再发一次需求吗？', style: 'smug' },
   ],
   start: [
     { text: '啊呜！香，这波 Context 口感很扎实 😋', style: 'smug' },
@@ -133,7 +145,7 @@ const QUIPS = {
     { text: '救命！！西瓜肚要撑爆了，快消化完吐两个吧 🍉💦', style: 'sweat' },
     { text: '哥们你是真把我当无限 Context 气球吹啊？！', style: 'sweat' },
     { text: '撑得我 Claude Logo 都在发抖了，别再塞了！', style: 'sweat' },
-    { text: '五个并发全在肚里蹦迪，汗滴都要甩飞了 💧', style: 'sweat' },
+    { text: '一肚子并发在蹦迪，汗滴都要甩飞了 💧', style: 'sweat' },
   ],
   complete: [
     { text: '啵！新鲜出炉，快按 ⌘⇧J 接住热乎代码 ✨', style: 'tongue' },
@@ -387,6 +399,35 @@ const app = new PIXI.Application({
 });
 
 let queues = { running: [], completed: [] };
+let growth = null;
+function maySpeak() {
+  return quipsEnabled && !(growth?.quietUntil > Date.now());
+}
+
+function syncGrowth(next) {
+  if (growth && next.revision <= growth.revision) return;
+  const prior = growth;
+  growth = next;
+  petGrowth.sync(next);
+  if (!maySpeak()) {
+    rollCall.stop();
+    quipBubble.classList.remove('show');
+  }
+  if (!prior || renderer.blowout.active || next.tasks === prior.tasks) return;
+  if (next.bonus > prior.bonus) {
+    showToast(progressOf(next).name + ' · 肚量 +' + (next.bonus - prior.bonus) + '，共 ' + renderer.watermelonMax + ' 格');
+    if (maySpeak() && !rollCall.active && !feeding.active) sayCustomQuip(progressOf(next).line);
+    return;
+  }
+  const earned = awards.find(a => awardStage(next[a.key]) > awardStage(prior[a.key]));
+  if (earned) {
+    showToast('解锁成就 · ' + earned.name);
+    if (maySpeak() && !rollCall.active && !feeding.active) sayCustomQuip(earned.lines[awardStage(next[earned.key]) - 1]);
+  } else if (next.teams > prior.teams) {
+    showToast('子代理归队 · 一单消化两份');
+  }
+}
+
 let currentSettings = null;
 let petScale = 0.92;
 let quipsEnabled = true;
@@ -407,6 +448,7 @@ let toastTimer = null;
 let quipHideTimer = null;
 let nextIdleQuipAt = 4.5; // 启动后 4.5 秒先蹦第一句骚话打招呼
 let lastQuipText = '';
+let sceneQuip = false;
 let zoomPillTimer = null;
 let zoomSaveTimer = null;
 
@@ -421,9 +463,10 @@ function showToast(text) {
 function positionQuipBubble() {
   if (!l2dModel || !landmarks.head.x) return;
   const dshActive = Boolean(renderer.dafeiyu?.active);
-  quipBubble.classList.toggle('dsh-compact', dshActive);
+  const compact = dshActive || dragonFeed.active;
+  quipBubble.classList.toggle('feed-compact', compact);
 
-  const bw = quipBubble.offsetWidth || (dshActive ? 172 : 210);
+  const bw = quipBubble.offsetWidth || (compact ? 172 : 210);
   const bh = quipBubble.offsetHeight || 36;
   const pad = 8;
   // 当前皮肤佩戴 3D 头饰时自动抬高气泡，绝不压住头饰！
@@ -431,15 +474,15 @@ function positionQuipBubble() {
 
   // 默认底边锚定在达里奥头顶上方 12px，多行文本自动向上生长，永不压脸
   let cx = landmarks.head.x;
-  let bottomY = landmarks.bounds.y - 12 - hatLift;
+  let bottomY = landmarks.bounds.y - (rollCall.resetting ? 63 : 12) - hatLift;
 
-  const maidHead = dshActive ? renderer.dafeiyu.getHeadAvoidRect() : null;
+  const maidHead = dshActive ? renderer.dafeiyu.getHeadAvoidRect() : dragonFeed.getHeadAvoidRect();
   if (maidHead) {
-    // 大肥鱼在右侧出场时：达里奥气泡整体让位到左上方，确保右边缘严格在大肥鱼脑袋左侧
+    // 访客从右侧进场。达里奥往左让位，别用气泡盖住她的脸。
     const maxCxLeftOfMaid = maidHead.left - 8 - bw * 0.5;
-    cx = Math.min(landmarks.head.x - 16, maxCxLeftOfMaid);
+    cx = Math.min(cx, landmarks.head.x - 16, maxCxLeftOfMaid);
     cx = Math.max(bw * 0.5 + pad, Math.min(window.innerWidth - bw * 0.5 - pad, cx));
-    // 如果窗体较窄或放大导致水平仍会碰到大肥鱼脑袋，则再把底边抬高到大肥鱼头顶之上
+    // 如果窗体较窄或放大导致水平仍会碰到访客，则把底边移到她头顶上方
     if (cx + bw * 0.5 > maidHead.left - 4) {
       bottomY = Math.min(bottomY, maidHead.top - 10);
     }
@@ -468,37 +511,51 @@ function positionQuipBubble() {
 }
 
 function sayQuip(category, force = false) {
-  if (!quipsEnabled && !force) return;
+  if (!maySpeak() && !force) return;
   let list = QUIPS[category];
   if (category === 'idle') {
     const skinQuips = (renderer.skinManager.getActiveSkin()?.quips || []).map((t) => ({
       text: t,
       style: 'smug',
     }));
-    list = [...(QUIPS.idle || []), ...skinQuips];
+    const earned = growth ? awards.flatMap(a => a.lines.slice(0, awardStage(growth[a.key]))) : [];
+    if (growth) earned.push(progressOf(growth).line);
+    list = [...(QUIPS.idle || []), ...skinQuips, ...earned.map(text => ({ text, style: 'smug' }))];
   }
   if (!list || list.length === 0) return;
   let pick = list[Math.floor(Math.random() * list.length)];
   if (list.length > 1 && pick.text === lastQuipText) {
     pick = list[(list.indexOf(pick) + 1) % list.length];
   }
-  lastQuipText = pick.text;
-
-  quipBubble.textContent = pick.text;
-  quipBubble.classList.add('show');
-  positionQuipBubble();
-  renderer.triggerQuipTalk(pick.style || 'smug');
-
-  clearTimeout(quipHideTimer);
-  quipHideTimer = setTimeout(() => {
-    quipBubble.classList.remove('show');
-    quipBubble.classList.remove('dsh-compact');
-    renderer.dafeiyu?.setDarioBubbleRect(null);
-  }, 4200);
+  sayCustomQuip(pick.text, pick.style);
 }
 
-function showZoomIndicator(scaleVal) {
-  zoomPill.textContent = `${Math.round(scaleVal * 100)}%`;
+// 托盘、控制中心、脚下按钮和自动吐槽都跟着当前任务。连续戳他就换下一句。
+function sayCurrentQuip(force = false) {
+  if (force) {
+    rollCall.stop();
+    if (dragonFeed.previewing) dragonFeed.stop();
+  }
+  if (renderer.blowout.active || (!force && !maySpeak())) return;
+  const scene = petGrowth.scene;
+  const max = renderer.watermelonMax;
+  const count = queues.running.length;
+  const category = count >= max ? 'watermelonMax' : count ? 'running' : 'idle';
+  const usual = scene.key === 'ban' && !scene.hold && !scene.preview;
+  const lines = claudeQuips(scene, queues.running, max, petGrowth.voiceLevel);
+  if (!lines.length) return sayQuip(category, force);
+  const index = lines.findIndex(q => q.text === lastQuipText);
+  // 留出原版闲聊、自定义皮肤和已解锁台词的机会。
+  if (!scene.preview && !force && index === lines.length - 1 && (usual || scene.key === 'overtime' && count >= max)) {
+    return sayQuip(category);
+  }
+  const pick = lines[(index + 1) % lines.length];
+  sayCustomQuip(pick.text, pick.style);
+  sceneQuip = true;
+}
+
+function showZoomIndicator(scaleVal, prefix = '') {
+  zoomPill.textContent = `${prefix}${Math.round(scaleVal * 100)}%`;
   zoomPill.classList.add('show');
   clearTimeout(zoomPillTimer);
   zoomPillTimer = setTimeout(() => zoomPill.classList.remove('show'), 900);
@@ -508,7 +565,7 @@ function scheduleSaveScale() {
   if (!isTauri || !currentSettings) return;
   clearTimeout(zoomSaveTimer);
   zoomSaveTimer = setTimeout(() => {
-    const next = { ...currentSettings, petScale: Number(petScale.toFixed(2)) };
+    const next = { ...currentSettings, petScale: Number(petScale.toFixed(2)), sessionScale: renderer.sessionScale };
     currentSettings = next;
     invoke('update_settings', { next }).catch(() => {});
   }, 450);
@@ -529,7 +586,14 @@ const renderer = new DarioPetRenderer(
   },
   setNativeCursor,
   {
-    onQuip: (text, style, dur) => sayCustomQuip(text, style, dur),
+    maySpeak,
+    onHush: hush,
+    servedTasks: tasks => feeding.served(tasks),
+    feeding: () => feeding.active,
+    onQuip: (text, style, dur) => {
+      if (rollCall.active) rollCall.stop();
+      if (maySpeak() || renderer.blowout.previewing) sayCustomQuip(text, style, dur);
+    },
     onSfx: (kind, idx) => {
       if (kind === 'charge') sfx.playOverloadCharge();
       else if (kind === 'erupt') sfx.playOverloadErupt();
@@ -544,6 +608,110 @@ const renderer = new DarioPetRenderer(
   }
 );
 app.stage.addChild(renderer.container);
+function hush() {
+  clearTimeout(quipHideTimer);
+  quipBubble.classList.remove('show');
+  nextIdleQuipAt = elapsedSec + 18;
+  lastQuipText = '';
+  sceneQuip = false;
+}
+const dragonFeed = createDragonFeed({
+  renderer, landmarks, say: sayCustomQuip, hush, maySpeak,
+  onLand(preview, lines) {
+    const bo = renderer.blowout;
+    if (preview) return bo.enabled && bo.trigger(queues.running, landmarks, { preview, withDragon: true, lines });
+    return feeding.swallowed(lines);
+  },
+});
+const feeding = new FeedDirector(renderer, landmarks, dragonFeed);
+const rollCall = createRollCall({
+  renderer, landmarks, say: sayCustomQuip, hush,
+});
+let originX = 0;
+let originY = 0;
+const petGrowth = createPetGrowth({
+  renderer, landmarks, onChange: syncGrowth, notify: showToast,
+  onPreview(level, sceneKey) {
+    if (feeding.active && !dragonFeed.previewing) return;
+    rollCall.stop();
+    dragonFeed.stop();
+    cancelOverloadPreview();
+    if (renderer.blowout.active) return;
+    if (level === null) {
+      // 试看的台词不能吃掉接下来真实触发的第一句。
+      quipBubble.classList.remove('show');
+      lastQuipText = '';
+      sceneQuip = false;
+    } else if (sceneKey) sayCurrentQuip(true);
+    else if (maySpeak()) sayCustomQuip(stages[level].line);
+  },
+  onShape() {
+    // 人数、工具或状态变化后，撤回已经对不上现场的那句。
+    if (sceneQuip && quipBubble.classList.contains('show')) {
+      const lines = claudeQuips(petGrowth.scene, queues.running, renderer.watermelonMax, petGrowth.voiceLevel);
+      if (!lines.some(q => q.text === lastQuipText)) quipBubble.classList.remove('show');
+    }
+    applyModelTransform();
+  },
+});
+
+function canCheck() {
+  const { hold, key, preview } = petGrowth.scene;
+  return !hold && (preview || key !== 'limit')
+    && !renderer.blowout.active && !guideCard.classList.contains('show');
+}
+
+function previewScene(scene, agent) {
+  cancelOverloadPreview();
+  if (!canCheck() || (feeding.active && !dragonFeed.previewing)) return showToast('等眼前这出结束再试播');
+  petGrowth.close();
+  dragonFeed.stop();
+  if (scene === 'feed') {
+    const play = Object.hasOwn(dragonPlays, agent?.play) ? dragonPlays[agent.play] : null;
+    const overflow = agent === 'feast' || !!play?.story.overload;
+    if (overflow && !renderer.blowout.enabled) return;
+    const samples = agent === 'batch' ? 3 : agent === 'ten' ? 10 : 1;
+    if (play) agent = play.agent ?? 'codex';
+    else if (overflow) agent = 'codex-cli';
+    else if (samples > 1) agent = 'codex';
+    if (typeof agent !== 'string' || !dragonSource({ agent })) return;
+    rollCall.stop();
+    dragonFeed.offer({ agent, id: 'preview-0' }, petGrowth.voiceLevel, {
+      preview: true, overflow, samples, story: play?.story,
+      // 指定剧本按台词用嘴或星芒。常规试播和实际任务走当前设置。
+      entryPort: play ? play.entryPort ?? 'mouth' : undefined,
+    });
+  } else if (scene === 'reset') rollCall.previewReset(petGrowth.voiceLevel);
+  else rollCall.preview(queues.running, petGrowth.voiceLevel);
+  petGrowth.holdPreview();
+}
+
+function cancelOverloadPreview() {
+  if (!renderer.blowout.previewing) return;
+  renderer.blowout.reset({ keepLoad: true });
+  quipBubble.classList.remove('show');
+}
+
+function cancelPreview() {
+  if (rollCall.previewing) rollCall.stop();
+  if (dragonFeed.previewing) dragonFeed.stop();
+  cancelOverloadPreview();
+  if (petGrowth.scene.preview) petGrowth.preview(null);
+}
+
+function previewOverload() {
+  const { hold, key, preview } = petGrowth.scene;
+  if (!renderer.blowout.enabled) return;
+  if ((feeding.active && !dragonFeed.previewing) || hold || (!preview && key === 'limit') || guideCard.classList.contains('show')
+      || (renderer.blowout.active && !renderer.blowout.previewing)) {
+    return showToast('等眼前这出结束再试播过载');
+  }
+  rollCall.stop();
+  dragonFeed.stop();
+  cancelOverloadPreview();
+  petGrowth.close();
+  if (renderer.blowout.trigger(queues.running, landmarks, { preview: true })) petGrowth.holdPreview();
+}
 
 let cachedRestMouthRel = null;
 let cachedRestBellyRel = null;
@@ -552,10 +720,8 @@ let cachedRestBoundsSize = null;
 
 function updateDafeiyuRestAnchor() {
   if (!cachedRestBoundsSize || !cachedRestMouthRel || !cachedRestBellyRel || !cachedRestLogoRel) return;
-  const w = app.renderer.screen.width;
-  const h = app.renderer.screen.height;
-  const bx = w * 0.34;
-  const by = h * 0.56;
+  const bx = originX;
+  const by = originY;
   const s = baseScale * petScale;
   const bw = cachedRestBoundsSize.w * s;
   const bh = cachedRestBoundsSize.h * s;
@@ -579,10 +745,8 @@ function sampleStaticRestOffsets() {
   if (!l2dModel || !coreModel) return;
   coreModel.loadParameters();
   coreModel.update();
-  const w = app.renderer.screen.width;
-  const h = app.renderer.screen.height;
-  const bx = w * 0.34;
-  const by = h * 0.56;
+  const bx = originX;
+  const by = originY;
   const s = baseScale * petScale;
   l2dModel.scale.set(s);
   l2dModel.position.set(bx, by);
@@ -592,62 +756,120 @@ function sampleStaticRestOffsets() {
   cachedRestBellyRel = { dx: (landmarks.belly.x - bx) / s, dy: (landmarks.belly.y - by) / s };
   cachedRestLogoRel = { dx: (landmarks.logo.x - bx) / s, dy: (landmarks.logo.y - by) / s };
   cachedRestBoundsSize = { w: landmarks.bounds.width / s, h: landmarks.bounds.height / s };
-  updateDafeiyuRestAnchor();
+  cachedRestGirth = landmarks.girth;
 }
 
+let cachedRestGirth;
 function applyModelTransform() {
   if (!l2dModel) return;
   const w = app.renderer.screen.width;
   const h = app.renderer.screen.height;
   const fit = Math.min(
-    (w * 0.54) / l2dModel.internalModel.originalWidth,
-    (h * 0.78) / l2dModel.internalModel.originalHeight
+    (Math.min(w, 540) * 0.54) / l2dModel.internalModel.originalWidth,
+    (Math.min(h, 420) * 0.78) / l2dModel.internalModel.originalHeight
   );
   baseScale = fit;
   l2dModel.scale.set(baseScale * petScale);
-  // 偏左居中放置，右侧留出空间给 Claude Logo 吐出的已完成胶囊队列与大肥鱼女仆跪滑硬塞！
-  l2dModel.position.set(w * 0.34, h * 0.56);
+  // 固定脚底，长肉后向上和两侧留出空间。
+  const scale = petScale / 0.92;
+  originX = w * 0.5 - 52;
+  originY = h * 0.6 + 23 - 73 * scale * landmarks.girth;
+  l2dModel.position.set(originX, originY);
+  // 长肉会改变星芒和肚脐的位置，缩放只需复用原来的相对坐标。
+  if (cachedRestGirth !== landmarks.girth) sampleStaticRestOffsets();
   updateDafeiyuRestAnchor();
 }
 
 function handleEnvelope(env) {
   if (!env || !env.snapshot) return;
+  cancelOverloadPreview();
+  // 新任务先结束手动串场，这次事件本身仍能触发真实的第二位助手查岗。
+  if (rollCall.previewing) rollCall.stop();
+  const previous = queues;
+  const priorScene = petGrowth.scene;
   queues = env.snapshot;
+  petGrowth.queues(queues);
+  const scene = petGrowth.scene;
+  const showingNotice = scene.hold || scene.key === 'limit';
+  feeding.sync(queues.running);
+  if (showingNotice || env.kind === 'cleared') {
+    rollCall.stop();
+    feeding.stop();
+  }
+  if (showingNotice) {
+    if (renderer.blowout.active) renderer.blowout.reset({ keepLoad: true });
+    renderer.blowout.syncRunCount(queues.running.length);
+  }
+  const automatic = maySpeak() && !renderer.blowout.active && !showingNotice && !rollCall.active;
+  const canChat = automatic && !feeding.active;
+  rollCall.update(previous.running, rollCall.active ? feeding.served(queues.running) : queues.running,
+    automatic && canCheck() && growth?.bonus >= 4 && env.kind === 'updated' && !!env.task?.children?.length);
+  if (env.kind === 'updated' && env.task?.children?.length && canChat) {
+    const before = previous.running.find(t => t.id === env.task.id);
+    const busy = helpers(env.task);
+    if (!before?.children?.length && busy) {
+      sayCurrentQuip();
+    } else if (before && helpers(before) > 0 && !busy) {
+      sayCustomQuip('子代理全说「没发现问题」。哥这肚子你们没发现？', 'sweat');
+    }
+  }
   if (env.kind === 'started' && env.task) {
-    const entryPort = renderer.onTaskStart(env.task, landmarks);
-    if (env.task.agent !== 'dsh') {
-      if (entryPort !== 'logo') sfx.playStart();
-      const triggeredBlowout = renderer.blowout.checkAutoTrigger(queues.running, landmarks);
-      if (!triggeredBlowout) {
-        if (queues.running.length >= (renderer.watermelonMax || 5)) {
-          sayQuip('watermelonMax');
-        } else if (entryPort === 'logo') {
-          sayQuip('rearStart');
-        } else if (Math.random() < 0.65) {
-          sayQuip('start');
-        }
+    const bo = renderer.blowout;
+    const source = feedSource(env.task);
+    // 喷发和倒吸时新来的单先排队，不能越过访客自己飞进去。
+    const delivered = source && !showingNotice && !guideCard.classList.contains('show')
+      && (source === 'dsh' || !(growth?.quietUntil > Date.now()));
+    const triggeredBlowout = !showingNotice && bo.checkAutoTrigger(queues.running, landmarks, !!delivered || feeding.carrying);
+    if (delivered) {
+      if (rollCall.active) rollCall.stop();
+      feeding.offer(env.task, source, petGrowth.voiceLevel);
+      return;
+    }
+    const port = renderer.onTaskStart(env.task, landmarks);
+    if (port !== 'logo') sfx.playStart();
+    if (!triggeredBlowout && canChat) {
+      if (port === 'logo') sayQuip('rearStart');
+      else if (env.task.followup || scene.key !== priorScene.key || queues.running.length === renderer.watermelonMax) {
+        sayCurrentQuip();
+      } else if (queues.running.length === 1 && Math.random() < 0.65) {
+        if (env.task.agent === 'claude-code' || env.task.agent === 'claude') sayCurrentQuip();
+        else sayQuip('start');
       }
     }
   } else if (env.kind === 'completed' && env.task) {
-    renderer.blowout.checkAutoTrigger(queues.running, landmarks);
-    const exitPort = renderer.onTaskComplete(env.task, landmarks);
-    if (exitPort !== 'mouth') sfx.playComplete();
-    if (exitPort === 'mouth') {
+    const bo = renderer.blowout;
+    if (!showingNotice) bo.checkAutoTrigger(queues.running, landmarks, bo.waitingForBite && feeding.carrying);
+    const port = renderer.onTaskComplete(env.task, landmarks);
+    if (port !== 'mouth') sfx.playComplete();
+    const reason = endReasons[env.task.endReason];
+    if (reason) {
+      showToast(reason + ' · 本单不计成长');
+      if (showingNotice) sayCurrentQuip();
+      else if (canChat) sayCustomQuip(env.task.endReason === 'interrupt'
+        ? '好好好，哥不嚼了。你按 Esc 比我咽得还快。'
+        : '这单卡嗓子眼了，回原会话瞅一眼？', 'sweat');
+    } else if (canChat && port === 'mouth') {
       sayQuip('barfComplete');
-    } else if (Math.random() < 0.72) {
+    } else if (canChat && env.task.followup) {
+      sayCustomQuip('喏，这单哥嚼两遍了。你先尝尝，别急着往回塞！', 'tongue');
+    } else if (canChat && Math.random() < 0.72) {
       sayQuip('complete');
     }
   } else if (env.kind === 'popped' && env.task) {
     renderer.onTaskPop(env.task, landmarks);
     sfx.playPop();
     showToast(`⚡ ${env.focusNote || env.task.title}`);
-    if (Math.random() < 0.6) {
+    if (canChat && Math.random() < 0.6) {
       sayQuip('pop');
     }
-  } else if (env.kind === 'removed') {
-    renderer.blowout.syncRunCount(queues.running.length);
+  } else if (env.kind === 'removed' || env.kind === 'reaped') {
+    const bo = renderer.blowout;
+    if (!bo.waitingForBite || !feeding.carrying || queues.running.length < bo.threshold) {
+      bo.syncRunCount(queues.running.length);
+    }
   } else if (env.kind === 'cleared') {
     renderer.clearVisuals();
+    renderer.blowout.syncRunCount(0);
   }
 }
 
@@ -686,24 +908,35 @@ function tick() {
     }
   }
 
+  const blowout = renderer.blowout;
+  const wasActive = blowout.active;
+  const rehearsing = blowout.previewing;
   renderer.applyModelReactions(coreModel, dtSec, queues, landmarks);
+  rollCall.react(coreModel);
+  dragonFeed.react(coreModel);
+  // 只接自然结束的过载。Esc、切换体型、清队列等中断不会留下延时回调。
+  if (wasActive && !blowout.active) {
+    const check = canCheck() && (rehearsing || (blowout.startedLevel >= 4 && maySpeak()));
+    if (check) rollCall.afterBlowout(feeding.served(queues.running), blowout.startedLevel, {
+      preview: rehearsing, withDragon: blowout.previewWithDragon,
+    });
+    else if (rehearsing) petGrowth.holdPreview(2400);
+  }
 
   const physics = l2dModel.internalModel.physics;
   if (physics) physics.evaluate(coreModel, dtSec);
 
   coreModel.update();
 
-  const w = app.renderer.screen.width;
-  const h = app.renderer.screen.height;
   const swapBounce = renderer.skinManager.getSwapBounceScale();
-  const sq = renderer.dafeiyu?.darioSquash || { sx: 1, sy: 1, dy: 0 };
+  const { darioSquash: sq, darioKick: kick } = renderer.dafeiyu;
   l2dModel.scale.set(
     baseScale * petScale * swapBounce.sx * sq.sx,
     baseScale * petScale * swapBounce.sy * sq.sy
   );
   l2dModel.position.set(
-    w * 0.34 + renderer.shakeOffset.x + renderer.blowout.recoilOffset.x,
-    h * 0.56 + sq.dy + renderer.shakeOffset.y + renderer.blowout.recoilOffset.y
+    originX + kick.x + renderer.shakeOffset.x + renderer.blowout.recoilOffset.x,
+    originY + sq.dy + kick.y + renderer.shakeOffset.y + renderer.blowout.recoilOffset.y
   );
   l2dModel.updateTransform();
 
@@ -715,18 +948,21 @@ function tick() {
   });
 
   renderer.render(dtSec, queues, landmarks);
+  if (renderer.blowout.active || guideCard.classList.contains('show')) petGrowth.close();
+  if (!rollCall.active) feeding.serve();
+  if (dragonFeed.active) {
+    if ((!canCheck() && !dragonFeed.laughing) || rollCall.active
+      || (!dragonFeed.previewing && growth?.quietUntil > Date.now())) feeding.hideDragon();
+    else dragonFeed.frame(performance.now());
+  }
+  if (rollCall.busy) {
+    if (!canCheck() || (!rollCall.previewing && !maySpeak())) rollCall.stop();
+    else if (!dragonFeed.active && !renderer.dafeiyu.active) rollCall.frame(feeding.served(queues.running), petGrowth.voiceLevel);
+  }
+  if (!blowout.active && !rollCall.busy && !feeding.active) petGrowth.releasePreview();
 
   // 动不动自动蹦出一句符合当前状态的骚话（每 18~36 秒随机一次；炸肛演出期间不打断道歉台词）
-  if (!renderer.blowout.active && quipsEnabled && elapsedSec >= nextIdleQuipAt) {
-    nextIdleQuipAt = elapsedSec + 18 + Math.random() * 18;
-    if (queues.running.length >= (renderer.watermelonMax || 5)) {
-      sayQuip('watermelonMax');
-    } else if (queues.running.length > 0) {
-      sayQuip('running');
-    } else {
-      sayQuip('idle');
-    }
-  }
+  if (!rollCall.busy && !feeding.active && !renderer.blowout.active && maySpeak() && elapsedSec >= nextIdleQuipAt) sayCurrentQuip();
 
   // 气泡显示期间保持紧贴达里奥头顶（大肥鱼出场时动态左移避让，绝不挡脸！）
   if (quipBubble.classList.contains('show')) {
@@ -741,7 +977,9 @@ function tick() {
     hitRectTimer = 0;
     const dockPos = positionHoverDock();
     const rects = renderer.getInteractiveHitRects(landmarks);
-    if (dockPos) {
+    petGrowth.addHitRects(rects, dockPos);
+    rollCall.addHitRects(rects);
+    if (dockPos && document.body.classList.contains('pet-hovered')) {
       // 覆盖从达里奥脚底到迷你控制栏的连续区域，鼠标下移点按钮绝不断触！
       const w = dockPos.dockW + 16;
       rects.push({
@@ -774,7 +1012,6 @@ async function init() {
   landmarks.attach(l2dModel, rawModel);
   renderer.attachModel(l2dModel);
   applyModelTransform();
-  sampleStaticRestOffsets();
   app.ticker.add(tick);
   syncFlowButtonUI();
 
@@ -784,8 +1021,10 @@ async function init() {
       setSkin: (id) => {
         renderer.setSkin(id, false);
       },
+      setGrowth: syncGrowth,
       setQueues: (nextQueues) => {
         queues = nextQueues;
+        petGrowth.queues(queues);
       },
       triggerComplete: (task) => {
         renderer.onTaskComplete(task, landmarks);
@@ -811,24 +1050,20 @@ async function init() {
       invoke('list_skins').catch(() => null),
     ]);
     queues = initState;
+    petGrowth.queues(queues);
     if (Array.isArray(initSkins) && initSkins.length > 0) {
       renderer.setSkinCatalog(initSkins);
     }
     if (initSettings) {
       currentSettings = initSettings;
       petScale = initSettings.petScale ?? 0.92;
+      renderer.sessionScale = initSettings.sessionScale ?? 1;
       sfx.enabled = initSettings.sfxEnabled ?? true;
       quipsEnabled = initSettings.quipsEnabled ?? true;
       const skinId = initSettings.activeSkin || (initSettings.christmasDress === false ? 'default' : 'christmas');
       renderer.setSkin(skinId, false);
       renderer.setTaskFlowMode(initSettings.taskFlowMode || 'normal');
-      renderer.setOverloadConfig({
-        watermelonMax: initSettings.watermelonMax ?? 5,
-        enabled: initSettings.overloadBlowout ?? true,
-        threshold: initSettings.overloadThreshold ?? 6,
-        cooldownSec: initSettings.overloadCooldownSec ?? 14,
-        bandaidEnabled: initSettings.bandaidEnabled ?? true,
-      });
+      petGrowth.settings(initSettings);
       syncFlowButtonUI();
       renderer.setHotkeyLabel(prettyHotkey(initSettings.hotkey));
       applyModelTransform();
@@ -842,6 +1077,16 @@ async function init() {
     } catch {}
 
     await listen('pet-queue-event', (ev) => handleEnvelope(ev.payload));
+    await listen('growth-changed', ev => syncGrowth(ev.payload));
+    await listen('growth-error', ev => showToast(ev.payload));
+    await listen('pet-growth-preview', ev => petGrowth.preview(ev.payload));
+    await listen('pet-scene-preview', ev => petGrowth.previewScene(ev.payload));
+    await listen('pet-roll-call', () => previewScene('rollCall'));
+    await listen('pet-reset-preview', () => previewScene('reset'));
+    await listen('pet-feed-preview', ev => previewScene('feed', ev.payload));
+    await listen('pet-cancel-preview', cancelPreview);
+    await listen('pet-overload-preview', previewOverload);
+    await invoke('get_growth').then(syncGrowth).catch(err => showToast(String(err)));
     await listen('pet-show-guide', () => showGuideCard());
     await listen('pet-run-tour', () => runInteractiveTutorial());
     await listen('pet-hover-changed', (ev) => {
@@ -852,13 +1097,15 @@ async function init() {
         document.body.classList.add('pet-hovered');
       } else {
         hoverHideTimer = setTimeout(() => {
+          petGrowth.close();
           document.body.classList.remove('pet-hovered');
         }, 220);
       }
     });
     await listen('pet-trigger-quip', (ev) => {
-      const cat = typeof ev.payload === 'string' ? ev.payload : 'idle';
-      sayQuip(cat, true);
+      rollCall.stop();
+      if (!ev.payload || ev.payload === 'idle') sayCurrentQuip(true);
+      else sayQuip(ev.payload, true);
     });
     await listen('pet-cursor-gaze', (ev) => {
       const g = ev.payload;
@@ -876,8 +1123,14 @@ async function init() {
     await listen('pet-settings-changed', (ev) => {
       const s = ev.payload;
       if (s) {
+        if ((renderer.blowout.previewing || dragonFeed.previewingFeast) && s.overloadBlowout === false) {
+          dragonFeed.stop();
+          cancelOverloadPreview();
+          if (petGrowth.scene.preview) petGrowth.preview(null);
+        }
         currentSettings = s;
         petScale = s.petScale ?? petScale;
+        renderer.sessionScale = s.sessionScale ?? 1;
         sfx.enabled = s.sfxEnabled ?? sfx.enabled;
         quipsEnabled = s.quipsEnabled ?? quipsEnabled;
         const targetSkin = s.activeSkin || (typeof s.christmasDress === 'boolean' ? (s.christmasDress ? 'christmas' : 'default') : null);
@@ -888,15 +1141,12 @@ async function init() {
           renderer.setTaskFlowMode(s.taskFlowMode);
           syncFlowButtonUI();
         }
-        renderer.setOverloadConfig({
-          watermelonMax: s.watermelonMax,
-          enabled: s.overloadBlowout,
-          threshold: s.overloadThreshold,
-          cooldownSec: s.overloadCooldownSec,
-          bandaidEnabled: s.bandaidEnabled,
-        });
+        petGrowth.settings(s);
         renderer.setHotkeyLabel(prettyHotkey(s.hotkey));
-        if (!quipsEnabled) quipBubble.classList.remove('show');
+        if (!quipsEnabled) {
+          rollCall.stop();
+          quipBubble.classList.remove('show');
+        }
         applyModelTransform();
       }
     });
@@ -918,19 +1168,19 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (e.button !== 0) return;
   // 若点击在已完成胶囊上，让 PixiJS 胶囊点击事件接管，不触发拖拽
-  for (const entry of renderer.dockSprites.values()) {
-    const sp = entry.sprite;
-    if (
-      sp.visible &&
-      Math.abs(e.clientX - sp.x) <= sp.width * 0.52 &&
-      Math.abs(e.clientY - sp.y) <= sp.height * 0.55
-    ) {
-      return;
-    }
-  }
+  if (overSession(e)) return;
   getCurrentWindow().startDragging().catch(() => {});
 });
 
+function overSession(e) {
+  for (const { sprite } of renderer.dockSprites.values()) {
+    if (sprite.visible && Math.abs(e.clientX - sprite.x) <= sprite.width * 0.52 &&
+        Math.abs(e.clientY - sprite.y) <= sprite.height * 0.55) return true;
+  }
+  return false;
+}
+
+let lastDockScroll = -Infinity;
 // 滚轮实时缩放达里奥（0.50x ~ 1.45x）并自动保存偏好
 canvas.addEventListener(
   'wheel',
@@ -938,6 +1188,21 @@ canvas.addEventListener(
     e.preventDefault();
     const delta = e.deltaY;
     if (Math.abs(delta) < 0.5) return;
+    if (e.altKey) {
+      const percent = Math.round(renderer.sessionScale * 100) + (delta < 0 ? 5 : -5);
+      renderer.sessionScale = Math.max(75, Math.min(150, percent)) / 100;
+      showZoomIndicator(renderer.sessionScale, '会话 ');
+      scheduleSaveScale();
+      return;
+    }
+    const overflow = queues.completed.length - renderer.dockCapacity;
+    if (overflow > 0 && (overSession(e) || e.timeStamp - lastDockScroll < 160)) {
+      if (e.timeStamp - lastDockScroll >= 90) {
+        renderer.dockOffset = Math.max(0, Math.min(overflow, renderer.dockOffset + Math.sign(delta)));
+        lastDockScroll = e.timeStamp;
+      }
+      return;
+    }
     const step = delta < 0 ? 1.06 : 0.94;
     petScale = Math.max(0.5, Math.min(1.45, petScale * step));
     applyModelTransform();
@@ -966,7 +1231,7 @@ document.addEventListener('pointerenter', () => {
 document.addEventListener('pointerleave', () => document.body.classList.remove('pet-hovered'));
 
 // 悬停任何按钮时通过 macOS 原生 NSCursor 立即切换为标准超链接小手（解决 NonactivatingPanel 不刷 CSS cursor 问题！）
-document.querySelectorAll('.dock-btn, .guide-btn').forEach((btn) => {
+document.querySelectorAll('.dock-btn, .guide-btn, #reset-guest button').forEach((btn) => {
   btn.addEventListener('pointerenter', () => setNativeCursor('pointer'));
   btn.addEventListener('pointerleave', () => setNativeCursor('default'));
 });
@@ -990,10 +1255,21 @@ document.getElementById('dock-pop')?.addEventListener('click', (e) => {
   e.stopPropagation();
   if (isTauri) invoke('pop_completed_task', { taskId: null }).catch(() => {});
 });
+document.getElementById('play-roll-call').onclick = () => previewScene('rollCall');
+document.getElementById('play-reset').onclick = () => previewScene('reset');
+document.querySelectorAll('[data-feed]').forEach(button => {
+  button.onclick = () => previewScene('feed', button.dataset.feed);
+});
+document.getElementById('play-overload').onclick = previewOverload;
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    rollCall.stop();
+    cancelPreview();
+  }
+});
 document.getElementById('dock-quip')?.addEventListener('click', (e) => {
   e.stopPropagation();
-  const cat = queues.running.length >= 5 ? 'watermelonMax' : queues.running.length > 0 ? 'running' : 'idle';
-  sayQuip(cat, true);
+  sayCurrentQuip(true);
 });
 const FLOW_MODES = [
   {
@@ -1048,7 +1324,9 @@ document.getElementById('dock-flow')?.addEventListener('click', async (e) => {
   const nextMeta = FLOW_MODES[(idx + 1) % FLOW_MODES.length];
   renderer.setTaskFlowMode(nextMeta.id);
   syncFlowButtonUI();
-  sayCustomQuip(nextMeta.quip, nextMeta.style, 3200);
+  if (maySpeak() && !rollCall.busy && !feeding.active && !renderer.blowout.active) {
+    sayCustomQuip(nextMeta.quip, nextMeta.style, 3200);
+  }
   if (isTauri && currentSettings) {
     const next = { ...currentSettings, taskFlowMode: nextMeta.id };
     const saved = await invoke('update_settings', { next }).catch(() => null);
@@ -1067,7 +1345,7 @@ document.getElementById('dock-finish')?.addEventListener('click', (e) => {
   if (!isTauri) return;
   const first = queues.running[0];
   if (!first) {
-    sayQuip('idle', true);
+    sayCurrentQuip(true);
     return;
   }
   invoke('simulate_hook_event', {

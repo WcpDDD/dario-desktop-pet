@@ -1,3 +1,6 @@
+import { feedSource } from './feedDirector.js';
+import { createGrowthPanel } from './growthPanel.js';
+import { capacity, endReasons } from './growth.js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
@@ -29,6 +32,8 @@ const selPopOrder = document.getElementById('sel-pop-order');
 const selTaskFlowMode = document.getElementById('sel-task-flow-mode');
 const rngScale = document.getElementById('rng-scale');
 const lblScale = document.getElementById('lbl-scale');
+const rngSessionScale = document.getElementById('rng-session-scale');
+const lblSessionScale = document.getElementById('lbl-session-scale');
 const chkClickThrough = document.getElementById('chk-click-through');
 const chkSfx = document.getElementById('chk-sfx');
 const chkQuips = document.getElementById('chk-quips');
@@ -45,6 +50,27 @@ const tabSkinCount = document.getElementById('tab-skin-count');
 const saveMsg = document.getElementById('save-msg');
 
 let currentSettings = null;
+let growth;
+const renderGrowth = createGrowthPanel(showStatus);
+
+function refreshLimits() {
+  const extra = growth?.bonus ?? 0;
+  const { max, threshold } = capacity({
+    watermelonMax: rngWatermelonMax.valueAsNumber,
+    overloadThreshold: rngOverloadThreshold.valueAsNumber,
+  }, extra);
+  document.getElementById('effective-max').textContent = '成长 +' + extra + '，共 ' + max + ' 格';
+  document.getElementById('effective-threshold').textContent = '成长 +' + extra + '，共 ' + threshold + ' 单';
+}
+
+function syncGrowth(next) {
+  if (growth && next.revision <= growth.revision) return;
+  growth = next;
+  renderGrowth(next, currentSettings);
+  refreshLimits();
+  renderQueues(currentSnapshot);
+}
+
 let currentSkins = [];
 let currentSnapshot = { running: [], completed: [] };
 let toastTimer = null;
@@ -96,6 +122,7 @@ async function refreshPlugins() {
           ${
             p.installed
               ? '<span class="tag ok">✓ 已安装</span>'
+              : p.needsUpdate ? '<span class="tag detected">可更新 Hook</span>'
               : p.detected
                 ? '<span class="tag detected">本机已检测到</span>'
                 : '<span class="tag muted">未检测到（仍可手动装）</span>'
@@ -108,8 +135,9 @@ async function refreshPlugins() {
         ${
           p.installed
             ? `<button class="btn btn-sm btn-danger" data-uninstall="${p.id}">卸载 Hook</button>`
-            : `<button class="btn btn-sm btn-accent" data-install="${p.id}">手动安装 Hook</button>`
+            : `<button class="btn btn-sm btn-accent" data-install="${p.id}">${p.needsUpdate ? '更新 Hook' : '手动安装 Hook'}</button>`
         }
+        ${p.needsUpdate ? `<button class="btn btn-sm btn-danger" data-uninstall="${p.id}">卸载</button>` : ''}
         <button class="btn btn-sm" data-inspect="${p.id}">📋 配置 / 片段</button>
         <button class="btn btn-sm" data-reveal="${p.id}" title="在 Finder 中打开配置文件所在位置">📂 目录</button>
         <button class="btn btn-sm" data-test="${p.id}">⚡ 测试</button>
@@ -187,7 +215,9 @@ async function refreshPlugins() {
 
     card.querySelector('[data-test]').addEventListener('click', async () => {
       const sid = `test_${Math.random().toString(36).slice(2, 6)}`;
-      showStatus(`⚡ 已发送 ${p.name} 开始事件，1.8 秒后自动完成`);
+      // 访客咽下任务后才自动收尾，避免刚起跳就收到完成事件。
+      const delay = feedSource({ agent: p.id }) ? 6 : 1.8;
+      showStatus(`⚡ 已发送 ${p.name} 开始事件，${delay} 秒后自动完成`);
       await invoke('simulate_hook_event', {
         agent: p.id,
         event: 'start',
@@ -201,22 +231,39 @@ async function refreshPlugins() {
           title: `${p.name} 联调测试`,
           sessionId: sid,
         }).catch(() => {});
-      }, 1800);
+      }, delay * 1000);
     });
 
     pluginGrid.appendChild(card);
   }
 }
 
+function childSummary(task) {
+  const children = task.children || [];
+  if (!children.length) return '';
+  const done = children.filter(c => c.done).length;
+  const rest = children.length - done;
+  const label = task.completedAt ? '随主任务结束' : '运行中';
+  const roles = children.map(c => `${escapeHtml(c.role)} · ${c.done ? '已完成' : label}`);
+  return `<details class="child-list" data-parent="${task.id}">
+    <summary>子代理 ${done}/${children.length} 完成${rest ? ` · ${rest} 个${label}` : ''}</summary>
+    <div>${roles.join('<br>')}</div></details>`;
+}
+
 function renderQueues(snapshot) {
+  const expanded = new Set([...document.querySelectorAll('.child-list[open]')].map(el => el.dataset.parent));
   currentSnapshot = snapshot;
+  const { max } = capacity(currentSettings, growth?.bonus);
+  const fill = document.getElementById('btn-sim-full');
+  fill.textContent = '🍉 模拟满载 ' + max + ' 格';
+  fill.disabled = snapshot.running.length >= max;
   const r = snapshot.running.length;
   const c = snapshot.completed.length;
   tabQCounts.textContent = `${r} / ${c}`;
   qRunCount.textContent = String(r);
   qDoneCount.textContent = String(c);
   qBellyState.textContent =
-    r === 0 ? '空腹待命（0/5）' : r >= 5 ? `🍉 西瓜肚最大极限（${r}/5）` : `西瓜肚鼓胀中（${r}/5）`;
+    r === 0 ? `空腹待命（0/${max}）` : r >= max ? `🍉 西瓜肚最大极限（${r}/${max}）` : `西瓜肚鼓胀中（${r}/${max}）`;
 
   if (r === 0) {
     qRunList.innerHTML = '<div class="empty">暂无运行中任务</div>';
@@ -228,8 +275,9 @@ function renderQueues(snapshot) {
       row.style.setProperty('--c', t.visual.hex);
       row.innerHTML = `
         <div class="q-row-info">
-          <div class="q-row-title">${t.visual.emoji} ${t.visual.name} · ${t.title}</div>
-          <div class="q-row-sub">#${t.sessionId} ${t.cwd ? '· ' + t.cwd : ''}</div>
+          <div class="q-row-title">${t.visual.emoji} ${escapeHtml(t.visual.name)} · ${escapeHtml(t.title)}</div>
+          <div class="q-row-sub">#${escapeHtml(t.sessionId)} ${t.cwd ? '· ' + escapeHtml(t.cwd) : ''}</div>
+          ${childSummary(t)}
         </div>
         <div class="row">
           <button class="btn btn-sm btn-green" data-finish="${t.id}">完成</button>
@@ -258,11 +306,13 @@ function renderQueues(snapshot) {
     snapshot.completed.forEach((t, idx) => {
       const row = document.createElement('div');
       row.className = 'q-row';
-      row.style.setProperty('--c', '#10b981');
+      const reason = endReasons[t.endReason];
+      row.style.setProperty('--c', reason ? '#fa9949' : '#10b981');
       row.innerHTML = `
         <div class="q-row-info">
-          <div class="q-row-title">${t.visual.emoji} ${t.visual.name} · ${t.title}</div>
-          <div class="q-row-sub">${idx === 0 ? '队首优先弹出 · ' : ''}#${t.sessionId}</div>
+          <div class="q-row-title">${t.visual.emoji} ${escapeHtml(t.visual.name)} · ${escapeHtml(t.title)}</div>
+          <div class="q-row-sub">${reason ? reason + ' · ' : ''}${idx === 0 ? '队首优先弹出 · ' : ''}#${escapeHtml(t.sessionId)}</div>
+          ${childSummary(t)}
         </div>
         <button class="btn btn-sm btn-pop" data-pop="${t.id}">⚡ 弹出跳转</button>
       `;
@@ -271,6 +321,9 @@ function renderQueues(snapshot) {
       });
       qDoneList.appendChild(row);
     });
+  }
+  for (const detail of document.querySelectorAll('.child-list')) {
+    detail.open = expanded.has(detail.dataset.parent);
   }
 }
 
@@ -285,6 +338,9 @@ function syncSettingsUI(s) {
   if (selTaskFlowMode) selTaskFlowMode.value = s.taskFlowMode || 'normal';
   rngScale.value = String(s.petScale);
   lblScale.textContent = `${Math.round(s.petScale * 100)}%`;
+  rngSessionScale.value = String(s.sessionScale ?? 1);
+  updateSessionLabel();
+  document.documentElement.style.setProperty('--session-scale', rngSessionScale.value);
   chkClickThrough.checked = s.clickThrough;
   chkSfx.checked = s.sfxEnabled;
   chkQuips.checked = s.quipsEnabled ?? true;
@@ -306,6 +362,9 @@ function syncSettingsUI(s) {
   }
   if (chkBandaidEnabled) chkBandaidEnabled.checked = s.bandaidEnabled ?? true;
   renderSkins(currentSkins);
+  refreshLimits();
+  if (growth) renderGrowth(growth, currentSettings);
+  renderQueues(currentSnapshot);
 }
 
 function getEffectiveSkinId() {
@@ -383,6 +442,7 @@ document.querySelectorAll('.dtab').forEach((btn) => {
     document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById(`panel-${btn.dataset.tab}`).classList.add('active');
+    if (btn.dataset.tab === 'growth' && growth) renderGrowth(growth, currentSettings);
   });
 });
 
@@ -488,21 +548,40 @@ document.getElementById('btn-sim-end').addEventListener('click', () => {
     sessionId: first.sessionId,
   });
 });
-document.getElementById('btn-sim-5').addEventListener('click', () => {
-  sampleAgents.forEach((ag, i) => {
-    setTimeout(() => {
-      invoke('simulate_hook_event', {
-        agent: ag,
-        event: 'start',
-        title: `并发任务 #${simSeq++}`,
-        sessionId: null,
-      });
-    }, i * 240);
+document.getElementById('btn-sim-team').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const sessionId = `team_demo_${Date.now()}_${simSeq++}`;
+  const send = (event, childId, title) => invoke('simulate_hook_event', {
+    agent: 'codex', event, sessionId, childId, title,
   });
+  const pause = () => new Promise(resolve => setTimeout(resolve, 1800));
+  button.disabled = true;
+  try {
+    await send('start', null, '最后一个小改 · 模拟');
+    await send('childstart', 'review', '代码审查');
+    await send('childstart', 'test', '测试');
+    await pause();
+    await send('childend', 'review', '代码审查');
+    await pause();
+    const last = await send('childend', 'test', '测试');
+    if (last.kind === 'updated') await send('end', null, '最后一个小改 · 模拟');
+  } catch (err) {
+    showStatus(String(err), true);
+  } finally {
+    button.disabled = false;
+  }
+});
+document.getElementById('btn-sim-full').addEventListener('click', () => {
+  invoke('simulate_full_belly').catch(err => showStatus(String(err), true));
 });
 document.getElementById('btn-clear-q').addEventListener('click', () => invoke('clear_queues'));
 
 // 设置保存
+function updateSessionLabel() {
+  lblSessionScale.textContent = `${Math.round(rngSessionScale.valueAsNumber * 100)}%`;
+  rngSessionScale.setAttribute('aria-valuetext', lblSessionScale.textContent);
+}
+rngSessionScale.addEventListener('input', updateSessionLabel);
 document.querySelectorAll('[data-preset-hk]').forEach((b) => {
   b.addEventListener('click', () => {
     inpHotkey.value = b.dataset.presetHk;
@@ -519,8 +598,11 @@ rngWatermelonMax?.addEventListener('input', () => {
     rngOverloadThreshold.value = String(wm);
     if (lblOverloadThreshold) lblOverloadThreshold.textContent = String(wm);
   }
+  refreshLimits();
 });
 rngOverloadThreshold?.addEventListener('input', () => {
+  rngOverloadThreshold.value = String(Math.max(rngOverloadThreshold.valueAsNumber, rngWatermelonMax.valueAsNumber));
+  refreshLimits();
   if (lblOverloadThreshold) lblOverloadThreshold.textContent = rngOverloadThreshold.value;
 });
 rngOverloadCooldown?.addEventListener('input', () => {
@@ -536,10 +618,22 @@ document.getElementById('btn-refresh-skins')?.addEventListener('click', async ()
   showStatus('✓ 已重新扫描内置与自定义皮肤插件');
 });
 
-document.getElementById('btn-test-dsh')?.addEventListener('click', async () => {
-  await invoke('trigger_dsh_feed_test').catch(() => {});
-  showStatus('🐟 大肥鱼女仆正双膝跪滑过去往达里奥嘴里硬塞任务，快看桌面！');
-});
+for (const [button, command, name] of [
+  [document.getElementById('btn-test-dsh'), 'trigger_dsh_feed_test', '🐟 大肥鱼'],
+  [document.getElementById('btn-test-dragon'), 'trigger_dragon_feed_test', '🐉 按钮龙'],
+]) {
+  button.onclick = async () => {
+    if (selTaskFlowMode.value !== (currentSettings?.taskFlowMode || 'normal')) {
+      return showStatus('进出模式还没生效，请先保存设置。');
+    }
+    try {
+      await invoke(command);
+      showStatus(name + '接单了！可在「实时队列」完成这单。');
+    } catch (error) {
+      showStatus(name + '没接到单，' + error, true);
+    }
+  };
+}
 
 document.getElementById('btn-test-overload')?.addEventListener('click', async () => {
   // 先保存当前滑块阈值，再触发精确数量的过载炸肛测试！
@@ -573,6 +667,7 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
     popOrder: selPopOrder.value,
     taskFlowMode: selTaskFlowMode ? selTaskFlowMode.value : (currentSettings.taskFlowMode || 'normal'),
     petScale: parseFloat(rngScale.value),
+    sessionScale: rngSessionScale.valueAsNumber,
     clickThrough: chkClickThrough.checked,
     sfxEnabled: chkSfx.checked,
     quipsEnabled: chkQuips.checked,
@@ -595,14 +690,17 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
 });
 
 async function init() {
+  await listen('growth-changed', ev => syncGrowth(ev.payload));
+  await listen('growth-error', ev => showStatus(ev.payload, true));
+  invoke('get_growth').then(syncGrowth).catch(err => {
+    document.getElementById('growth-title').textContent = String(err);
+  });
   const [snap, settings] = await Promise.all([
     invoke('get_state'),
     invoke('get_settings'),
   ]);
   syncSettingsUI(settings);
   renderQueues(snap);
-  await Promise.all([refreshPlugins(), refreshSkins(), refreshAxPermission()]);
-
   await listen('pet-queue-event', (ev) => {
     if (ev.payload?.snapshot) renderQueues(ev.payload.snapshot);
   });
@@ -615,6 +713,7 @@ async function init() {
   await listen('pet-skins-changed', () => {
     refreshSkins();
   });
+  await Promise.all([refreshPlugins(), refreshSkins(), refreshAxPermission()]);
 }
 
 init();

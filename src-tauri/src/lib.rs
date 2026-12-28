@@ -1,10 +1,13 @@
 pub mod focus;
+mod growth;
 pub mod models;
 pub mod plugins;
 pub mod queue;
 pub mod server;
 pub mod skins;
 
+use chrono::Timelike;
+use growth::{GrowthStore, Meal, Progress};
 use models::{
     dario_data_dir, dario_hook_bin_path, resolve_home_dir, AgentPluginStatus, AppSettings,
     FocusTarget, HitRect, HookEventKind, HookPayload, PetEventEnvelope, QueueSnapshot,
@@ -42,6 +45,7 @@ const TRAY_ID: &str = "dario-pet-tray";
 
 pub struct AppCore {
     pub queue: Mutex<QueueManager>,
+    growth: Mutex<GrowthStore>,
     pub settings: Mutex<AppSettings>,
     pub hit_rects: Mutex<Vec<HitRect>>,
     /// 缓存宠物窗口逻辑坐标与缩放倍率 `(x, y, scale)`，避免后台 30Hz 线程同步打主线程造成休眠/弹窗卡死！
@@ -57,43 +61,73 @@ impl AppCore {
                 settings.port = p;
             }
         }
+        Self::with_settings(settings, dario_data_dir())
+    }
+
+    fn with_settings(settings: AppSettings, dir: PathBuf) -> Self {
         Self {
             queue: Mutex::new(QueueManager::new()),
+            growth: Mutex::new(GrowthStore::open(dir)),
             settings: Mutex::new(settings),
-            hit_rects: Mutex::new(vec![HitRect {
-                x: 80.0,
-                y: 80.0,
-                w: 290.0,
-                h: 290.0,
-            }]),
+            // 第一批实际轮廓到达前，保持透明窗口穿透。
+            hit_rects: Mutex::new(Vec::new()),
             pet_bounds: Mutex::new((900.0, 480.0, 2.0)),
             app_handle: Mutex::new(None),
         }
+    }
+
+    fn limits(&self) -> (usize, usize) {
+        let growth = self.growth.lock().unwrap().snapshot().unwrap_or_default();
+        growth.limits(&self.settings.lock().unwrap())
     }
 
     pub fn emit_envelope(&self, env: &PetEventEnvelope) {
         if let Ok(guard) = self.app_handle.lock() {
             if let Some(app) = guard.as_ref() {
                 let _ = app.emit("pet-queue-event", env);
-                update_tray_title(app, &env.snapshot);
+                update_tray_title(app, &env.snapshot, self.limits().0);
             }
         }
     }
 
     pub fn handle_hook_event(&self, payload: HookPayload) -> PetEventEnvelope {
-        let (kind, task, snapshot, should_emit) = {
+        self.process_hook(payload, false)
+    }
+
+    fn process_hook(&self, payload: HookPayload, external: bool) -> PetEventEnvelope {
+        let (kind, task, snapshot, should_emit, concurrent) = {
             let mut q = self.queue.lock().unwrap();
+            if external && q.is_replay(&payload) {
+                return PetEventEnvelope {
+                    kind: "ignored".into(), task: None, focus_note: None, snapshot: q.snapshot(),
+                };
+            }
+            let concurrent = q.running.iter().filter(|t| t.rewardable).count();
             let action = match payload.event {
-                HookEventKind::Start => q.handle_start(payload),
-                HookEventKind::End => q.handle_end(payload),
+                HookEventKind::Start => q.handle_start(payload, external),
+                HookEventKind::End | HookEventKind::Interrupt | HookEventKind::RateLimit
+                | HookEventKind::AccountHold | HookEventKind::Failure => q.handle_end(payload),
+                HookEventKind::ChildStart | HookEventKind::ChildEnd => {
+                    let Some(parent) = q.handle_child(payload, external) else {
+                        return PetEventEnvelope {
+                            kind: "ignored".into(), task: None, focus_note: None, snapshot: q.snapshot(),
+                        };
+                    };
+                    QueueAction::Updated(parent)
+                }
             };
             let (k, t, emit) = match action {
                 QueueAction::Started(t) => ("started".to_string(), Some(t), true),
                 QueueAction::Updated(t) => ("updated".to_string(), Some(t), true),
-                QueueAction::Completed(t) => ("completed".to_string(), Some(t), true),
+                QueueAction::Completed(t) => {
+                    if t.rewardable && external {
+                        q.remember_meal(&t);
+                    }
+                    ("completed".to_string(), Some(t), true)
+                }
                 QueueAction::Ignored(t) => ("ignored".to_string(), Some(t), false),
             };
-            (k, t, q.snapshot(), emit)
+            (k, t, q.snapshot(), emit, concurrent)
         };
         let env = PetEventEnvelope {
             kind,
@@ -104,16 +138,39 @@ impl AppCore {
         if should_emit {
             self.emit_envelope(&env);
         }
+        if let Some(t) = env.task.as_ref().filter(|t| external && env.kind == "completed" && t.rewardable) {
+            let meal = Meal {
+                team: t.children.iter().any(|child| child.done),
+                followup: t.followup,
+                concurrent,
+                hour: chrono::Local::now().hour(),
+            };
+            let settings = self.settings.lock().unwrap().clone();
+            let (old_bonus, result) = {
+                let mut store = self.growth.lock().unwrap();
+                (store.snapshot().unwrap_or_default().bonus(), store.reward(meal, &settings))
+            };
+            let app = self.app_handle.lock().unwrap().clone();
+            if let Some(app) = app {
+                match result {
+                    Ok(state) => {
+                        let _ = app.emit("growth-changed", state.progress());
+                        if old_bonus != state.bonus() {
+                            refresh_tray_menu(&app, self);
+                            let snapshot = self.queue.lock().unwrap().snapshot();
+                            update_tray_title(&app, &snapshot, self.limits().0);
+                        }
+                    }
+                    Err(reason) => { let _ = app.emit("growth-error", reason); }
+                }
+            }
+        }
         env
     }
 
     pub fn pop_and_focus(&self, task_id: Option<String>, do_focus: bool) -> Option<PetEventEnvelope> {
         let order = self.settings.lock().unwrap().pop_order.clone();
-        let (popped, snapshot) = {
-            let mut q = self.queue.lock().unwrap();
-            let item = q.pop_completed(task_id.as_deref(), &order)?;
-            (item, q.snapshot())
-        };
+        let popped = self.queue.lock().unwrap().pop_completed(task_id.as_deref(), &order)?;
 
         let focus_note = if do_focus {
             match focus::focus_task_session(&popped) {
@@ -128,7 +185,8 @@ impl AppCore {
             kind: "popped".into(),
             task: Some(popped),
             focus_note,
-            snapshot,
+            // 切换窗口可能耗时，期间子代理状态仍在变化。
+            snapshot: self.queue.lock().unwrap().snapshot(),
         };
         self.emit_envelope(&env);
         Some(env)
@@ -141,7 +199,7 @@ struct BridgeCallbacks {
 
 impl ServerCallbacks for BridgeCallbacks {
     fn on_hook(&self, payload: HookPayload) -> PetEventEnvelope {
-        self.core.handle_hook_event(payload)
+        self.core.process_hook(payload, true)
     }
 
     fn on_pop(&self, task_id: Option<String>) -> Option<PetEventEnvelope> {
@@ -171,13 +229,20 @@ fn load_settings() -> AppSettings {
     def
 }
 
-fn save_settings(settings: &AppSettings) {
+fn write_settings(settings: &AppSettings) -> std::io::Result<()> {
     let path = settings_path();
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
-    if let Ok(raw) = serde_json::to_string_pretty(settings) {
-        let _ = fs::write(path, raw);
+    // 在同一目录内写入临时文件，再替换设置，避免中途退出留下半份 JSON。
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
+    fs::rename(tmp, path)
+}
+
+fn save_settings(settings: &AppSettings) {
+    if let Err(err) = write_settings(settings) {
+        eprintln!("保存桌宠设置失败。{err}");
     }
 }
 
@@ -223,20 +288,25 @@ pub fn ensure_hook_binary_installed() -> PathBuf {
     target
 }
 
-fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot) {
+fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot, capacity: usize) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let r = snapshot.running.len();
         let c = snapshot.completed.len();
         // 空闲时只显示紧凑圆头像（避免被 MacBook 刘海挤掉）；有任务时紧凑显示数字
         let title = if r == 0 && c == 0 {
             String::new()
-        } else if r >= 5 {
+        } else if r >= capacity {
             format!("🍉{}·{}", r, c)
         } else if c > 0 {
             format!("{}·✓{}", r, c)
         } else {
             format!("{}", r)
         };
+        let helpers = snapshot.running.iter()
+            .flat_map(|t| &t.children)
+            .filter(|c| !c.done)
+            .count();
+        let title = if helpers > 0 { format!("{title} ↳{helpers}") } else { title };
         let _ = tray.set_title(Some(title));
     }
 }
@@ -311,8 +381,9 @@ fn spawn_click_through_watcher(app: AppHandle, core: Arc<AppCore>) {
             };
             if moved {
                 last_mouse = Some((mx, my));
-                let gx = ((lx - 185.0) / 360.0).tanh();
-                let gy = ((130.0 - ly) / 300.0).tanh();
+                let view = pet_view(core.settings.lock().unwrap().pet_scale);
+                let gx = ((lx - view.width * 0.5 + 77.0) / 360.0).tanh();
+                let gy = ((view.height * 0.4 - ly) / 300.0).tanh();
                 let _ = app.emit("pet-cursor-gaze", serde_json::json!({ "x": gx, "y": gy }));
             }
 
@@ -377,6 +448,19 @@ fn spawn_background_watchers(core: Arc<AppCore>) {
 // ============================================================================
 
 #[tauri::command]
+fn get_growth(core: State<'_, Arc<AppCore>>) -> Result<Progress, String> {
+    core.growth.lock().unwrap().snapshot().map(|g| g.progress())
+}
+
+#[tauri::command]
+fn set_pet_quiet(app: AppHandle, core: State<'_, Arc<AppCore>>, enabled: bool) -> Result<Progress, String> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let state = core.growth.lock().unwrap().quiet(enabled, now)?.progress();
+    let _ = app.emit("growth-changed", &state);
+    Ok(state)
+}
+
+#[tauri::command]
 fn get_state(core: State<'_, Arc<AppCore>>) -> QueueSnapshot {
     core.queue.lock().unwrap().snapshot()
 }
@@ -393,16 +477,23 @@ fn update_settings(
     mut next: AppSettings,
 ) -> Result<AppSettings, String> {
     next.normalize();
-    let old_hotkey = core.settings.lock().unwrap().hotkey.clone();
-    if old_hotkey != next.hotkey {
+    let previous = core.settings.lock().unwrap().clone();
+    if previous.hotkey != next.hotkey {
         register_shortcut_binding(&app, &next.hotkey)?;
     }
     {
         let mut guard = core.settings.lock().unwrap();
         *guard = next.clone();
+        save_settings(&guard);
     }
-    save_settings(&next);
+    if previous.pet_scale != next.pet_scale {
+        if let Some(win) = app.get_webview_window("pet") {
+            resize_pet_view(&win, next.pet_scale);
+        }
+    }
     refresh_tray_menu(&app, &core);
+    let snapshot = core.queue.lock().unwrap().snapshot();
+    update_tray_title(&app, &snapshot, core.limits().0);
     let _ = app.emit("pet-settings-changed", &next);
     let _ = app.emit("pet-skins-changed", ());
     Ok(next)
@@ -424,9 +515,9 @@ fn set_active_skin(
         let mut guard = core.settings.lock().unwrap();
         guard.active_skin = Some(skin_id);
         guard.normalize();
+        save_settings(&guard);
         guard.clone()
     };
-    save_settings(&next);
     refresh_tray_menu(&app, &core);
     let _ = app.emit("pet-settings-changed", &next);
     let _ = app.emit("pet-skins-changed", ());
@@ -440,8 +531,36 @@ fn open_skins_dir() -> Result<String, String> {
     Ok(dir.to_string_lossy().to_string())
 }
 
+fn fill_belly(core: &Arc<AppCore>) {
+    let c = core.clone();
+    let target = c.limits().0;
+    std::thread::spawn(move || {
+        let agents = ["antigravity", "claude-code", "cursor", "codex", "windsurf", "opencode", "gemini-cli"];
+        for idx in 0..target {
+            if c.queue.lock().unwrap().running.len() >= target { break; }
+            c.handle_hook_event(HookPayload {
+                child_id: None,
+                turn_id: None,
+                agent: agents[idx % agents.len()].to_string(),
+                event: HookEventKind::Start,
+                session_id: None,
+                title: Some(format!("西瓜肚测试 #{}", idx + 1)),
+                cwd: None,
+                pid: None,
+                focus_target: FocusTarget::default(),
+            });
+            std::thread::sleep(std::time::Duration::from_millis(240));
+        }
+    });
+}
+
+#[tauri::command]
+fn simulate_full_belly(core: State<'_, Arc<AppCore>>) {
+    fill_belly(core.inner());
+}
+
 fn spawn_overload_demo_tasks(core_bg: Arc<AppCore>, threshold: usize) {
-    let target = threshold.clamp(3, 12);
+    let target = threshold;
     std::thread::spawn(move || {
         // 先清理之前残留的 boom_ 演示任务（保留用户真实的 Agent 运行任务！）
         let (removed_old, snap_after_clean, existing_real) = {
@@ -481,6 +600,8 @@ fn spawn_overload_demo_tasks(core_bg: Arc<AppCore>, threshold: usize) {
         for idx in 0..need {
             let (ag, title) = agents[idx % agents.len()];
             core_bg.handle_hook_event(HookPayload {
+                child_id: None,
+                turn_id: None,
                 agent: ag.to_string(),
                 event: HookEventKind::Start,
                 session_id: Some(format!("{}{}", batch_prefix, idx)),
@@ -513,31 +634,47 @@ fn spawn_overload_demo_tasks(core_bg: Arc<AppCore>, threshold: usize) {
 
 #[tauri::command]
 fn trigger_overload_test(core: State<'_, Arc<AppCore>>) -> Result<usize, String> {
-    let threshold = core.settings.lock().unwrap().overload_threshold.clamp(3, 12);
+    let threshold = core.limits().1;
     spawn_overload_demo_tasks(core.inner().clone(), threshold);
     Ok(threshold)
 }
 
-fn spawn_dsh_feed_demo(core: Arc<AppCore>) {
-    let sid = format!("dsh_demo_{}", chrono::Utc::now().timestamp_millis() % 100000);
-    core.handle_hook_event(HookPayload {
-        agent: "dsh".into(),
-        event: HookEventKind::Start,
-        session_id: Some(sid.clone()),
-        title: Some("大肥鱼跪滑硬塞 · 白饭任务".into()),
-        cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
-        pid: None,
-        focus_target: FocusTarget {
+// 托盘和控制中心共用模拟入口。由队列分配独立会话，连点也能拼盘，不计成长。
+enum FeedGuest {
+    Dafeiyu,
+    Dragon,
+}
+
+fn spawn_feed_demo(core: &AppCore, guest: FeedGuest) {
+    let (agent, title, focus_target) = match guest {
+        FeedGuest::Dafeiyu => ("dsh", "大肥鱼跪滑硬塞 · 白饭任务", FocusTarget {
             app_name: Some("DeepSeek Harness".into()),
             url: Some("http://127.0.0.1:3080/".into()),
             ..FocusTarget::default()
-        },
+        }),
+        FeedGuest::Dragon => ("codex", "按钮龙硬塞 · 再改一行", FocusTarget::default()),
+    };
+    core.handle_hook_event(HookPayload {
+        child_id: None,
+        turn_id: None,
+        agent: agent.into(),
+        event: HookEventKind::Start,
+        session_id: None,
+        title: Some(title.into()),
+        cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
+        pid: None,
+        focus_target,
     });
 }
 
 #[tauri::command]
 fn trigger_dsh_feed_test(core: State<'_, Arc<AppCore>>) {
-    spawn_dsh_feed_demo(core.inner().clone());
+    spawn_feed_demo(&core, FeedGuest::Dafeiyu);
+}
+
+#[tauri::command]
+fn trigger_dragon_feed_test(core: State<'_, Arc<AppCore>>) {
+    spawn_feed_demo(&core, FeedGuest::Dragon);
 }
 
 #[tauri::command]
@@ -552,6 +689,7 @@ fn list_agent_plugins() -> Vec<AgentPluginStatus> {
 
 fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri::Wry>> {
     let settings = core.settings.lock().unwrap().clone();
+    let (capacity, threshold) = core.limits();
     let plugins = PluginRegistry::load().list_statuses();
 
     let item_pop = MenuItem::with_id(
@@ -567,7 +705,7 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
     let mut hook_items: Vec<Box<dyn tauri::menu::IsMenuItem<tauri::Wry>>> = Vec::new();
     for p in &plugins {
         let mark = if p.installed { "✓" } else if p.detected { "○" } else { "·" };
-        let status = if p.installed { "已安装 · 点击卸载" } else if p.detected { "已检测到 · 点击安装" } else { "点击安装" };
+        let status = if p.installed { "已安装 · 点击卸载" } else if p.needs_update { "点击更新 Hook" } else if p.detected { "已检测到 · 点击安装" } else { "点击安装" };
         let label = format!("{} {} ({})", mark, p.name, status);
         let item = MenuItem::with_id(app, format!("hook_toggle:{}", p.id), label, true, None::<&str>)?;
         hook_items.push(Box::new(item));
@@ -587,14 +725,14 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
     let item_sim_5 = MenuItem::with_id(
         app,
         "act_sim_5",
-        format!("🍉 塞满 {} 个（西瓜肚极限）", settings.watermelon_max),
+        format!("🍉 塞满 {} 个（西瓜肚极限）", capacity),
         true,
         None::<&str>,
     )?;
     let item_sim_overload = MenuItem::with_id(
         app,
         "act_sim_overload",
-        format!("💥 塞爆 {} 个（触发过载炸肛 + 道歉倒吸）", settings.overload_threshold),
+        format!("💥 塞爆 {} 个（触发过载炸肛 + 道歉倒吸）", threshold),
         true,
         None::<&str>,
     )?;
@@ -602,6 +740,13 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
         app,
         "act_sim_dsh",
         "🐟 召唤大肥鱼女仆硬塞（模拟 DSH 任务）",
+        true,
+        None::<&str>,
+    )?;
+    let item_sim_dragon = MenuItem::with_id(
+        app,
+        "act_sim_dragon",
+        "🐉 召唤按钮龙硬塞（模拟 Codex 任务）",
         true,
         None::<&str>,
     )?;
@@ -657,7 +802,7 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
         app,
         "toggle_overload_blowout",
         if settings.overload_blowout {
-            format!("✓ 💥 过载炸肛模式（阈值 {} 个）", settings.overload_threshold)
+            format!("✓ 💥 过载炸肛模式（阈值 {} 个）", threshold)
         } else {
             "○ 💥 过载炸肛模式（关闭）".to_string()
         },
@@ -678,6 +823,7 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
             &item_sim_end,
             &item_sim_5,
             &item_sim_dsh,
+            &item_sim_dragon,
             &item_sim_overload,
             &item_clear,
             &sep_act,
@@ -732,19 +878,60 @@ fn refresh_tray_menu(app: &AppHandle, core: &AppCore) {
     }
 }
 
+// 给满级躯干、头顶气泡和右侧胶囊留出空间，初始体型在桌面上的位置不变。
+fn pet_view(scale: f64) -> tauri::LogicalSize<f64> {
+    let extra = (scale - 0.92).clamp(0.0, 0.53);
+    tauri::LogicalSize::new(608.0 + (extra * 530.0).round(), 520.0 + (extra * 560.0).round())
+}
+
+// 以右下角为锚，给菜单栏和程序坞让位。小屏幕先收掉透明余量，保留用户的缩放偏好。
+fn fit_pet_view(
+    view: &mut tauri::LogicalSize<f64>,
+    corner: tauri::LogicalPosition<f64>,
+    area: &tauri::PhysicalRect<i32, u32>,
+    dpi: f64,
+) -> tauri::LogicalPosition<f64> {
+    let start = area.position.to_logical::<f64>(dpi);
+    let size = area.size.to_logical::<f64>(dpi);
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return tauri::LogicalPosition::new(corner.x - view.width, corner.y - view.height);
+    }
+    view.width = view.width.min(size.width);
+    view.height = view.height.min(size.height);
+    tauri::LogicalPosition::new(
+        (corner.x.min(start.x + size.width) - view.width).max(start.x),
+        (corner.y.min(start.y + size.height) - view.height).max(start.y),
+    )
+}
+
+fn resize_pet_view(win: &tauri::WebviewWindow, scale: f64) {
+    let (Ok(position), Ok(old), Ok(dpi)) = (win.outer_position(), win.inner_size(), win.scale_factor()) else { return };
+    let old = old.to_logical::<f64>(dpi);
+    let mut new = pet_view(scale);
+    if old == new { return; }
+    let pos = position.to_logical::<f64>(dpi);
+    let corner = tauri::LogicalPosition::new(pos.x + old.width, pos.y + old.height);
+    let origin = if let Ok(Some(monitor)) = win.current_monitor() {
+        fit_pet_view(&mut new, corner, monitor.work_area(), monitor.scale_factor())
+    } else {
+        tauri::LogicalPosition::new(corner.x - new.width, corner.y - new.height)
+    };
+    if win.set_size(new).is_ok() {
+        let _ = win.set_position(origin);
+    }
+}
+
 fn position_pet_bottom_right(win: &tauri::WebviewWindow, core: &AppCore) {
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor();
-        let pos = monitor.position();
-        let size = monitor.size();
-        let mx = pos.x as f64 / scale;
-        let my = pos.y as f64 / scale;
-        let screen_w = size.width as f64 / scale;
-        let screen_h = size.height as f64 / scale;
-        let x = (mx + screen_w - 555.0).max(mx + 12.0);
-        let y = (my + screen_h - 445.0).max(my + 40.0);
-        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
-        *core.pet_bounds.lock().unwrap() = (x, y, scale);
+        let pos = monitor.position().to_logical::<f64>(scale);
+        let size = monitor.size().to_logical::<f64>(scale);
+        let corner = tauri::LogicalPosition::new(pos.x + size.width - 15.0, pos.y + size.height - 25.0);
+        let mut view = pet_view(core.settings.lock().unwrap().pet_scale);
+        let origin = fit_pet_view(&mut view, corner, monitor.work_area(), scale);
+        let _ = win.set_size(view);
+        let _ = win.set_position(origin);
+        *core.pet_bounds.lock().unwrap() = (origin.x, origin.y, scale);
     }
     // 兜底强制恢复穿透状态，防止异常唤醒后误锁点击
     let _ = win.set_ignore_cursor_events(true);
@@ -790,7 +977,7 @@ fn uninstall_all_plugins(app: AppHandle, core: State<'_, Arc<AppCore>>) -> Resul
     let reg = PluginRegistry::load();
     let mut results = Vec::new();
     for st in reg.list_statuses() {
-        if st.installed {
+        if st.installed || st.needs_update {
             if let Ok(msg) = reg.uninstall(&st.id) {
                 results.push(msg);
             }
@@ -907,8 +1094,11 @@ fn simulate_hook_event(
     event: HookEventKind,
     title: Option<String>,
     session_id: Option<String>,
+    child_id: Option<String>,
 ) -> PetEventEnvelope {
     let payload = HookPayload {
+        child_id,
+        turn_id: None,
         agent: agent.clone(),
         event,
         session_id,
@@ -1107,6 +1297,8 @@ pub fn run() {
         .manage(core.clone())
         .invoke_handler(tauri::generate_handler![
             get_state,
+            get_growth,
+            set_pet_quiet,
             get_settings,
             update_settings,
             get_hook_bin_path,
@@ -1125,6 +1317,8 @@ pub fn run() {
             open_skins_dir,
             trigger_overload_test,
             trigger_dsh_feed_test,
+            trigger_dragon_feed_test,
+            simulate_full_belly,
             trigger_quip,
             show_pet_guide,
             run_pet_tour,
@@ -1236,9 +1430,9 @@ pub fn run() {
                             let mut s = core_tray.settings.lock().unwrap();
                             s.active_skin = Some(skin_id.to_string());
                             s.normalize();
+                            save_settings(&s);
                             s.clone()
                         };
-                        save_settings(&next);
                         refresh_tray_menu(app, &core_tray);
                         let _ = app.emit("pet-settings-changed", &next);
                         let _ = app.emit("pet-skins-changed", ());
@@ -1276,7 +1470,7 @@ pub fn run() {
                         "hook_uninstall_all" => {
                             let reg = PluginRegistry::load();
                             for st in reg.list_statuses() {
-                                if st.installed {
+                                if st.installed || st.needs_update {
                                     let _ = reg.uninstall(&st.id);
                                 }
                             }
@@ -1297,6 +1491,8 @@ pub fn run() {
                             let idx = (chrono::Utc::now().timestamp_millis() as usize) % agents.len();
                             let ag = agents[idx].to_string();
                             core_tray.handle_hook_event(HookPayload {
+                                child_id: None,
+                                turn_id: None,
                                 agent: ag,
                                 event: HookEventKind::Start,
                                 session_id: None,
@@ -1310,6 +1506,8 @@ pub fn run() {
                             let first = core_tray.queue.lock().unwrap().running.first().cloned();
                             if let Some(t) = first {
                                 core_tray.handle_hook_event(HookPayload {
+                                    child_id: None,
+                                    turn_id: None,
                                     agent: t.agent,
                                     event: HookEventKind::End,
                                     session_id: Some(t.session_id),
@@ -1321,27 +1519,16 @@ pub fn run() {
                             }
                         }
                         "act_sim_5" => {
-                            let c = core_tray.clone();
-                            std::thread::spawn(move || {
-                                for (i, ag) in ["antigravity", "claude-code", "cursor", "codex", "windsurf"].iter().enumerate() {
-                                    c.handle_hook_event(HookPayload {
-                                        agent: (*ag).to_string(),
-                                        event: HookEventKind::Start,
-                                        session_id: None,
-                                        title: Some(format!("西瓜肚测试 #{}", i + 1)),
-                                        cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
-                                        pid: None,
-                                        focus_target: FocusTarget::default(),
-                                    });
-                                    std::thread::sleep(std::time::Duration::from_millis(240));
-                                }
-                            });
+                            fill_belly(&core_tray);
                         }
                         "act_sim_dsh" => {
-                            spawn_dsh_feed_demo(core_tray.clone());
+                            spawn_feed_demo(&core_tray, FeedGuest::Dafeiyu);
+                        }
+                        "act_sim_dragon" => {
+                            spawn_feed_demo(&core_tray, FeedGuest::Dragon);
                         }
                         "act_sim_overload" => {
-                            let threshold = core_tray.settings.lock().unwrap().overload_threshold.max(3);
+                            let threshold = core_tray.limits().1;
                             spawn_overload_demo_tasks(core_tray.clone(), threshold);
                         }
                         "act_clear" => {
@@ -1361,9 +1548,9 @@ pub fn run() {
                             let next = {
                                 let mut s = core_tray.settings.lock().unwrap();
                                 s.click_through = !s.click_through;
+                                save_settings(&s);
                                 s.clone()
                             };
-                            save_settings(&next);
                             refresh_tray_menu(app, &core_tray);
                             let _ = app.emit("pet-settings-changed", &next);
                         }
@@ -1371,9 +1558,9 @@ pub fn run() {
                             let next = {
                                 let mut s = core_tray.settings.lock().unwrap();
                                 s.sfx_enabled = !s.sfx_enabled;
+                                save_settings(&s);
                                 s.clone()
                             };
-                            save_settings(&next);
                             refresh_tray_menu(app, &core_tray);
                             let _ = app.emit("pet-settings-changed", &next);
                         }
@@ -1381,9 +1568,9 @@ pub fn run() {
                             let next = {
                                 let mut s = core_tray.settings.lock().unwrap();
                                 s.quips_enabled = !s.quips_enabled;
+                                save_settings(&s);
                                 s.clone()
                             };
-                            save_settings(&next);
                             refresh_tray_menu(app, &core_tray);
                             let _ = app.emit("pet-settings-changed", &next);
                         }
@@ -1392,9 +1579,9 @@ pub fn run() {
                                 let mut s = core_tray.settings.lock().unwrap();
                                 s.overload_blowout = !s.overload_blowout;
                                 s.normalize();
+                                save_settings(&s);
                                 s.clone()
                             };
-                            save_settings(&next);
                             refresh_tray_menu(app, &core_tray);
                             let _ = app.emit("pet-settings-changed", &next);
                         }
@@ -1443,4 +1630,161 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Dario Desktop Pet");
+}
+
+#[cfg(test)]
+mod growth_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn grown_pet_and_controls_stay_inside_the_desktop_work_area() {
+        // 右下角有程序坞，旧位置会把浮窗底部的 26 个逻辑像素压在程序坞下。
+        let area = tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(0, 50),
+            size: tauri::PhysicalSize::new(2880, 1648),
+        };
+        let mut view = pet_view(0.92);
+        let corner = tauri::LogicalPosition::new(1425.0, 875.0);
+        let origin = fit_pet_view(&mut view, corner, &area, 2.0);
+        assert_eq!(origin.x + view.width, 1425.0);
+        assert_eq!(origin.y + view.height, 849.0);
+
+        // 左侧小屏，放到最大时仍要看得见头顶气泡和底部操作条。
+        let area = tauri::PhysicalRect {
+            position: tauri::PhysicalPosition::new(-1280, 25),
+            size: tauri::PhysicalSize::new(1220, 724),
+        };
+        let mut view = pet_view(1.45);
+        let corner = tauri::LogicalPosition::new(-15.0, 760.0);
+        let origin = fit_pet_view(&mut view, corner, &area, 1.0);
+        assert_eq!(origin.x + view.width, -60.0);
+        assert_eq!(origin.y, 25.0);
+        assert_eq!(view.height, 724.0);
+    }
+
+    fn core_at(dir: &std::path::Path) -> AppCore {
+        AppCore::with_settings(AppSettings::default(), dir.to_path_buf())
+    }
+
+    fn hook(event: &str, turn: &str, child: Option<&str>) -> HookPayload {
+        serde_json::from_value(json!({
+            "agent": "codex", "sessionId": "parent", "turnId": turn,
+            "event": event, "childId": child, "title": child.unwrap_or("主任务")
+        })).unwrap()
+    }
+
+    #[test]
+    fn mixed_feed_demos_keep_independent_sessions_and_never_earn_growth() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(dir.path());
+        spawn_feed_demo(&core, FeedGuest::Dafeiyu);
+        spawn_feed_demo(&core, FeedGuest::Dragon);
+        spawn_feed_demo(&core, FeedGuest::Dragon);
+        let tasks = core.queue.lock().unwrap().snapshot().running;
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0].agent, "dsh");
+        assert_eq!(tasks[0].focus_target.url.as_deref(), Some("http://127.0.0.1:3080/"));
+        assert_eq!(tasks[1].agent, "codex");
+        assert_eq!(tasks[2].agent, "codex");
+        assert_ne!(tasks[1].session_id, tasks[2].session_id);
+        assert!(tasks.iter().all(|task| !task.rewardable));
+    }
+
+    #[test]
+    fn team_gives_one_bonus_and_one_focus_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(dir.path());
+        let send = |event, child| core.process_hook(hook(event, "one", child), true);
+        assert_eq!(send("childstart", Some("orphan")).kind, "ignored");
+        send("start", None);
+        send("childstart", Some("review"));
+        assert_eq!(send("childstart", Some("review")).kind, "ignored");
+        send("childend", Some("test"));
+        assert_eq!(send("childstart", Some("test")).kind, "ignored");
+        let update = send("childend", Some("review"));
+        assert_eq!(update.snapshot.running.len(), 1);
+        assert_eq!(update.snapshot.running[0].title, "主任务");
+        assert_eq!(update.snapshot.running[0].children.len(), 2);
+        assert!(update.snapshot.completed.is_empty());
+        assert_eq!(send("childend", Some("review")).kind, "ignored");
+        send("end", None);
+        assert_eq!(send("end", None).kind, "ignored");
+        assert_eq!(send("childend", Some("late")).kind, "ignored");
+        let popped = core.pop_and_focus(None, false).unwrap().task.unwrap();
+        assert_eq!(popped.session_id, "parent");
+        assert_eq!(send("end", None).kind, "ignored");
+        assert_eq!(send("start", None).kind, "ignored");
+        let mut fallback = hook("end", "one", None);
+        fallback.turn_id = None;
+        assert_eq!(core.process_hook(fallback, true).kind, "ignored");
+        assert!(core.pop_and_focus(None, false).is_none());
+        let growth = core_at(dir.path()).growth.into_inner().unwrap().snapshot().unwrap();
+        assert_eq!((growth.tasks, growth.teams, growth.bonus()), (1, 1, 1));
+    }
+
+    #[test]
+    fn failure_releases_only_its_slot_and_never_rewards() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(dir.path());
+        let send = |event, turn| {
+            let mut payload = hook(event, turn, None);
+            payload.agent = "claude-code".to_string();
+            core.process_hook(payload, true)
+        };
+        for reason in ["interrupt", "failure", "ratelimit", "accounthold"] {
+            send("start", reason);
+            let result = send(reason, reason);
+            assert!(result.snapshot.running.is_empty());
+            assert_eq!(result.snapshot.completed.len(), 1);
+            let task = result.task.unwrap();
+            assert_eq!(serde_json::to_value(task.end_reason).unwrap(), reason);
+            assert_eq!(task.title, "主任务");
+        }
+        assert_eq!(core.growth.lock().unwrap().snapshot().unwrap().tasks, 0);
+        assert_eq!(core.limits(), (5, 6));
+    }
+
+    #[test]
+    fn followups_survive_pop_but_not_clear_and_mock_helpers_cannot_give_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(dir.path());
+        let send = |event, turn| core.process_hook(hook(event, turn, None), true);
+        send("start", "a");
+        let fake = core.handle_hook_event(hook("childend", "a", Some("fake")));
+        assert_eq!(fake.kind, "ignored");
+        send("end", "a");
+        core.pop_and_focus(None, false).unwrap();
+        assert!(send("start", "b").task.unwrap().followup);
+        send("end", "b");
+        assert_eq!(core.limits(), (6, 7));
+        core.queue.lock().unwrap().clear();
+        assert!(!send("start", "c").task.unwrap().followup);
+        let state = core.growth.lock().unwrap().snapshot().unwrap();
+        assert_eq!((state.followups, state.tasks, state.teams), (1, 2, 0));
+    }
+
+    #[test]
+    fn old_turn_interruption_and_simulation_do_not_pay() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(dir.path());
+        let send = |event, turn| core.process_hook(hook(event, turn, None), true);
+        send("end", "notify-only");
+        send("start", "old");
+        core.process_hook(hook("childstart", "old", Some("a")), true);
+        let next = send("start", "new");
+        assert!(next.snapshot.running[0].children.is_empty());
+        assert_eq!(send("end", "old").kind, "ignored");
+        let late = core.process_hook(hook("childend", "old", Some("a")), true);
+        assert_eq!(late.kind, "ignored");
+        assert_eq!(send("interrupt", "new").kind, "completed");
+        core.handle_hook_event(hook("start", "demo", None));
+        send("end", "demo");
+        send("start", "manual");
+        core.handle_hook_event(hook("end", "manual", None));
+        assert_eq!(core.growth.lock().unwrap().snapshot().unwrap(), growth::Growth::default());
+        send("start", "normal");
+        send("end", "normal");
+        assert_eq!(core.growth.lock().unwrap().snapshot().unwrap().tasks, 1);
+    }
 }

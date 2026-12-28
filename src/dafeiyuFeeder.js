@@ -178,7 +178,8 @@ export class DafeiyuMaidFeeder {
     this.jamHitFired = false;
     this.packFired = false;
     this.bandaidPeelFired = false;
-    this.watchLineUpdated = false;
+    this.watchPhase = '';
+    this.pinned = false;
     this.swallowProgress = 0;
     this.pinStrength = 0;
     this.ramImpulse = 0;
@@ -427,6 +428,9 @@ export class DafeiyuMaidFeeder {
 
   trigger(task, landmarks, opts = {}) {
     this.freezeFrame = 0;
+    this.taskId = task.id;
+    this.carrying = true;
+    this.hooks.onHush?.();
     this.lockedAnchor = this.restAnchor
       ? { ...this.restAnchor }
       : {
@@ -450,7 +454,8 @@ export class DafeiyuMaidFeeder {
     this.jamHitFired = false;
     this.packFired = false;
     this.bandaidPeelFired = false;
-    this.watchLineUpdated = false;
+    this.watchPhase = '';
+    this.pinned = false;
     this.swallowProgress = 0;
     this.pinStrength = 0;
     this.ramImpulse = 0;
@@ -468,21 +473,15 @@ export class DafeiyuMaidFeeder {
       this._setBubble(this._pick(MAID_MOUTH_ARRIVE));
     }
 
-    setTimeout(() => {
-      if (this.active && (this.phase === 'slide_in' || this.phase === 'windup')) {
-        let line;
-        if (this.targetPort === 'logo') {
-          line = this.hadBandaid ? this._pick(DARIO_LOGO_BANDAID_PINNED) : this._pick(DARIO_LOGO_PINNED);
-        } else {
-          line = this._pick(DARIO_MOUTH_PINNED);
-        }
-        this.hooks.onQuip?.(line, 'sweat', 2300);
-      }
-    }, 30);
     this.hooks.onSfx?.('dafeiyu_arrive');
   }
 
   reset() {
+    if (this.carrying) this.hooks.onHush?.();
+    if (this.bandaidPeelFired) this.hooks.onSnapBackBandaid?.();
+    this.bandaidPeelFired = false;
+    this.carrying = false;
+    this.onSwallowedCb = null;
     this.active = false;
     this.freezeFrame = 0;
     this.phase = 'idle';
@@ -656,7 +655,7 @@ export class DafeiyuMaidFeeder {
     return false;
   }
 
-  update(dtSec, landmarks, blowoutActive = false, screenW = window.innerWidth) {
+  update(dtSec, landmarks, blowout, screenW = window.innerWidth) {
     this.fxGfx.clear();
 
     // 调试台定格对齐模式
@@ -688,11 +687,20 @@ export class DafeiyuMaidFeeder {
     if (this.active) {
       this.phaseTime += dtSec;
       this.totalTime += dtSec;
+      this.bubbleSprite.renderable = this.hooks.maySpeak?.() !== false;
+      if (!this.pinned && this.totalTime >= 0.03) {
+        this.pinned = true;
+        const lines = this.targetPort === 'mouth' ? DARIO_MOUTH_PINNED
+          : this.hadBandaid ? DARIO_LOGO_BANDAID_PINNED : DARIO_LOGO_PINNED;
+        this.hooks.onQuip?.(this._pick(lines), 'sweat', 2300);
+      }
 
       const isLogo = this.targetPort === 'logo';
       const anchor = this._resolveAnchor(landmarks);
       const layout = this._computeLayout(anchor, this.pinStrength, screenW);
-      const { targetH, baseScale, scaleFactor, targetPt, shoveX, shoveY, restY, watchX, watchY, offscreenX } = layout;
+      const { targetH, baseScale, scaleFactor, shoveX, shoveY, restY, watchX, watchY, offscreenX } = layout;
+      const targetPt = landmarks[this.targetPort];
+      let contact = 0;
 
       let x = shoveX;
       let y = shoveY;
@@ -753,6 +761,7 @@ export class DafeiyuMaidFeeder {
         const strikeDur = 0.085;
         const holdDur = this.cfg.jamDur;
         const totalJam = strikeDur + holdDur;
+        contact = easeInOutQuad(Math.min(1, this.phaseTime / strikeDur));
         this._setFrame(2);
 
         if (this.phaseTime < strikeDur) {
@@ -807,6 +816,7 @@ export class DafeiyuMaidFeeder {
         const dur = 0.34;
         const u = Math.min(1, this.phaseTime / dur);
         this._setFrame(3);
+        contact = 1 - easeInOutQuad(u);
         this.pinStrength = 1.0 - Math.max(0, (u - 0.6) / 0.4) * 0.6;
         this.ramImpulse = 0.9 * (1 - u * 0.5);
 
@@ -818,10 +828,10 @@ export class DafeiyuMaidFeeder {
           this._spawnImpactLines(targetPt.x, targetPt.y, 10, 0x0ea5e9);
           this.ripples.push({ x: targetPt.x, y: targetPt.y, r: 9, targetR: 96 * scaleFactor, alpha: 0.96, color: 0x0ea5e9, width: 3.8 });
           this.hooks.onSfx?.('dafeiyu_gulp');
-          if (isLogo) {
-            setTimeout(() => this.hooks.onSnapBackBandaid?.(), 140);
-          }
-          this.onSwallowedCb?.();
+        }
+        if (this.bandaidPeelFired && this.phaseTime >= 0.14) {
+          this.bandaidPeelFired = false;
+          this.hooks.onSnapBackBandaid?.();
         }
 
         const surge = Math.sin(Math.min(1, u * 1.8) * Math.PI) * 7 * scaleFactor;
@@ -835,8 +845,8 @@ export class DafeiyuMaidFeeder {
         this.swallowProgress = Math.min(1, u / 0.85);
         if (this.swallowProgress < 1) {
           const su = easeInOutQuad(this.swallowProgress);
-          const gx = targetPt.x + (anchor.bellyX - targetPt.x) * su;
-          const gy = targetPt.y + (anchor.bellyY - targetPt.y) * su;
+          const gx = targetPt.x + (landmarks.belly.x - targetPt.x) * su;
+          const gy = targetPt.y + (landmarks.belly.y - targetPt.y) * su;
           const gr = (12 + Math.sin(su * Math.PI) * 4) * Math.max(0.7, scaleFactor);
           this.fxGfx.beginFill(0x38bdf8, 0.42 * (1 - su * 0.3));
           this.fxGfx.drawCircle(gx, gy, gr * 1.65);
@@ -855,8 +865,11 @@ export class DafeiyuMaidFeeder {
           this.phase = 'slide_watch';
           this.phaseTime = 0;
           this._setFrame(4);
+          this.carrying = false;
+          this.willOverload = Boolean(this.onSwallowedCb?.());
+          this.onSwallowedCb = null;
           if (this.willOverload) {
-            this._setBubble(this._pick(MAID_BLOWOUT_WATCH));
+            this._setBubble(null);
           } else if (isLogo) {
             this._setBubble(this.hadBandaid ? this._pick(MAID_LOGO_BANDAID_DONE) : this._pick(MAID_LOGO_DONE));
           } else {
@@ -892,11 +905,13 @@ export class DafeiyuMaidFeeder {
         y = watchY;
         sx = baseScale * (1 + Math.sin(this.totalTime * 2.0) * 0.008);
         sy = baseScale * (1 - Math.sin(this.totalTime * 2.0) * 0.008);
-        if (this.phaseTime > 2.6 && !this.watchLineUpdated) {
-          this.watchLineUpdated = true;
-          this._setBubble(this._pick(MAID_BLOWOUT_FOLLOWUP));
+        // 跟着过载的实际进度接话，慢帧时也不会抢着嘲笑。
+        if (this.watchPhase !== blowout.phase && blowout.phaseTime >= 0.32) {
+          this.watchPhase = blowout.phase;
+          if (blowout.phase === 'erupt') this._setBubble(this._pick(MAID_BLOWOUT_WATCH));
+          if (blowout.phase === 'vacuum') this._setBubble(this._pick(MAID_BLOWOUT_FOLLOWUP));
         }
-        if ((!blowoutActive && this.phaseTime > 3.2) || this.phaseTime > 7.4) {
+        if (!blowout.active || blowout.phase === 'aftermath') {
           this.phase = 'slide_out';
           this.phaseTime = 0;
         }
@@ -922,6 +937,14 @@ export class DafeiyuMaidFeeder {
         }
       }
 
+      // 进退仍沿用静态锚点。接触时按 f2 蓝球在 480px 原画中的中心反推精灵位置，
+      // 跟随长肉、挤压和后坐力。球入肚时让空掌逐步退回原位。
+      if (contact > 0) {
+        const dx = (isLogo ? -114 : -104) * sx;
+        const dy = 45 * sy;
+        x += (targetPt.x - (x + dx * Math.cos(rot) - dy * Math.sin(rot))) * contact;
+        y += (targetPt.y - (y + dx * Math.sin(rot) + dy * Math.cos(rot))) * contact;
+      }
       this.maidSprite.position.set(x, y);
       this.maidSprite.scale.set(sx, sy);
       this.maidSprite.rotation = rot;
