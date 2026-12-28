@@ -1,4 +1,5 @@
 import * as PIXI from 'pixi.js';
+import { bellySlots, endReasons, helpers } from './growth.js';
 import { DarioSkinManager } from './christmasOutfit.js';
 import { OverloadBlowoutDirector } from './overloadBlowout.js';
 import { DafeiyuMaidFeeder } from './dafeiyuFeeder.js';
@@ -6,7 +7,7 @@ import { DafeiyuMaidFeeder } from './dafeiyuFeeder.js';
 /**
  * 达里奥桌面宠物专属 Live2D 动画渲染引擎（方案 A 定稿版）
  * - 任务开始：任务胶囊飞入嘴巴 → 达里奥抬头张嘴「啊呜」咀嚼吞入肚子
- * - 运行中：外圈身体锚定不变大，米白肚皮 3D 向前鼓凸为毛绒西瓜肚（0→5 最大极限 + 底部投影 + 球面 3D 光球）
+ * - 运行中：按永久肚量摆放任务球，进食时米白肚皮继续向前鼓起
  * - 任务完成：蓄力微缩紧 → Claude Logo 12 根星芒大幅张开露出立体通道 → 吐出完成胶囊停泊右侧
  * - 快捷键/点击弹出：完成胶囊化作流光跃迁飞出，聚焦对应 Agent 会话
  */
@@ -37,6 +38,8 @@ export class DarioPetRenderer {
     this.onCursorChange = onCursorChange;
     this.hooks = hooks;
     this.hotkeyLabel = '⌘⇧J';
+    this.sessionScale = 1;
+    this.dockOffset = 0;
     this.time = 0;
 
     this.container = new PIXI.Container();
@@ -45,6 +48,8 @@ export class DarioPetRenderer {
     this.skinManager = new DarioSkinManager(this.container);
     this.christmasOutfit = this.skinManager;
     this.watermelonMax = 5;
+    this.inspectCapacity = false;
+    this.previewCapacity = 0;
     this.lastHeadAngleX = 0;
     this.lastHeadAngleY = 0;
 
@@ -56,19 +61,14 @@ export class DarioPetRenderer {
     });
 
     this.dafeiyu = new DafeiyuMaidFeeder(this.container, {
+      maySpeak: () => this.hooks.maySpeak?.() !== false,
+      onHush: () => this.hooks.onHush?.(),
       onQuip: (text, style, dur) => this.hooks.onQuip?.(text, style, dur),
       onSfx: (kind) => this.hooks.onSfx?.(kind),
       onPeelBandaid: (holdSec) => this.blowout.triggerBandaidPeel(holdSec),
       onSnapBackBandaid: () => this.blowout.snapBackBandaid(),
     });
     this.taskFlowMode = 'normal'; // 'normal' | 'reverse' | 'logo_loop' | 'chaos'
-    this._pendingDshIds = new Set();
-    const origCheckAuto = this.blowout.checkAutoTrigger.bind(this.blowout);
-    this.blowout.checkAutoTrigger = (runningTasks, landmarks) => {
-      if (this._pendingDshIds.size > 0) return false;
-      return origCheckAuto(runningTasks, landmarks);
-    };
-
     this.bellyLayer = new PIXI.Container();
     this.bellyLayer.zIndex = 12;
     this.container.addChild(this.bellyLayer);
@@ -161,7 +161,7 @@ export class DarioPetRenderer {
 
   setOverloadConfig(cfg = {}) {
     if (typeof cfg.watermelonMax === 'number' && Number.isFinite(cfg.watermelonMax)) {
-      this.watermelonMax = Math.max(2, Math.min(8, Math.round(cfg.watermelonMax)));
+      this.watermelonMax = Math.max(2, Math.round(cfg.watermelonMax));
     }
     this.blowout.setConfig(cfg);
   }
@@ -185,8 +185,8 @@ export class DarioPetRenderer {
     }
   }
 
-  getDockHintTexture() {
-    const text = `点击胶囊或按 ${this.hotkeyLabel} 直达会话`;
+  getDockHintTexture(overflow = false) {
+    const text = overflow ? '滚轮查看更多会话 · 点击跳转' : `点击胶囊或按 ${this.hotkeyLabel} 直达会话`;
     if (this.hintTexCache.has(text)) return this.hintTexCache.get(text);
     const dpr = 2;
     const font = '600 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
@@ -310,16 +310,20 @@ export class DarioPetRenderer {
 
   getTaskPillTexture(task, mode = 'running', isHead = false) {
     const v = task.visual || { short: task.agent, hex: '#f97316', code: 'AG' };
-    const rawTitle = (task.title || task.sessionId || '任务').trim();
-    const hk = isHead && mode === 'completed' ? this.hotkeyLabel : '';
-    const key = `pill:${mode}:${isHead ? 'head' : 'item'}:${hk}:${v.short}:${v.hex}:${rawTitle}`;
+    const title = (task.title || task.sessionId || '任务').trim();
+    const reason = endReasons[task.endReason];
+    const rawTitle = reason ? reason + ' · ' + title : title;
+    // 大字号下把快捷键只放在上方提示里，避免长胶囊遮住星芒。
+    const compact = mode === 'completed' && this.compactDock;
+    const hk = isHead && mode === 'completed' && !compact ? this.hotkeyLabel : '';
+    const key = `pill:${mode}:${isHead}:${compact}:${hk}:${v.short}:${v.hex}:${reason || ''}:${title}`;
     if (this.pillTexCache.has(key)) return this.pillTexCache.get(key);
 
     const dpr = 2;
     const isDone = mode === 'completed';
     const font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif';
     const kbdFont = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const maxTextW = isHead && isDone ? 116 : 148;
+    const maxTextW = compact || (isHead && isDone) ? 116 : 148;
 
     const c = document.createElement('canvas');
     const ctx = c.getContext('2d');
@@ -353,10 +357,10 @@ export class DarioPetRenderer {
     const r = 14;
 
     ctx.save();
-    ctx.shadowColor = isDone ? '#10b981' : v.hex;
+    ctx.shadowColor = reason ? '#d97706' : isDone ? '#10b981' : v.hex;
     ctx.shadowBlur = isHead && isDone ? 13 : isDone ? 9 : 8;
-    ctx.fillStyle = isDone ? 'rgba(9, 26, 22, 0.95)' : 'rgba(17, 22, 34, 0.94)';
-    ctx.strokeStyle = isHead && isDone ? '#6ee7b7' : isDone ? '#34d399' : v.hex;
+    ctx.fillStyle = reason ? '#301f14f5' : isDone ? 'rgba(9, 26, 22, 0.95)' : 'rgba(17, 22, 34, 0.94)';
+    ctx.strokeStyle = reason ? '#ffb970' : isHead && isDone ? '#6ee7b7' : isDone ? '#34d399' : v.hex;
     ctx.lineWidth = isHead && isDone ? 2.2 : isDone ? 1.8 : 1.8;
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, r);
@@ -369,7 +373,11 @@ export class DarioPetRenderer {
     ctx.fillStyle = v.hex;
     ctx.fill();
 
-    if (isDone) {
+    if (reason) {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.fillText('!', x + 12.6, y + 17);
+    } else if (isDone) {
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -429,7 +437,9 @@ export class DarioPetRenderer {
 
   getBellyOrbTexture(task) {
     const v = task.visual || { code: 'AG', hex: '#f97316' };
-    const key = `orb:${v.code}:${v.hex}`;
+    const children = helpers(task);
+    const badge = children > 9 ? '9+' : children;
+    const key = `orb:${v.code}:${v.hex}:${badge}`;
     if (this.orbTexCache.has(key)) return this.orbTexCache.get(key);
 
     const dpr = 2;
@@ -470,6 +480,17 @@ export class DarioPetRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(v.code, cx, cy + 0.8);
+    if (badge) {
+      ctx.fillStyle = '#202431';
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#ffefd3';
+      ctx.beginPath();
+      ctx.arc(32, 12, 7.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff4cb';
+      ctx.fillText(String(badge), 32, 12.5, 12);
+    }
 
     const tex = PIXI.Texture.from(c, { resolution: dpr });
     this.orbTexCache.set(key, tex);
@@ -506,39 +527,25 @@ export class DarioPetRenderer {
     return 'logo';
   }
 
+  startDafeiyu(task, landmarks, { entryPort, willOverload = false, onSwallowed }) {
+    this.dafeiyu.trigger(task, landmarks, {
+      targetPort: entryPort,
+      hasBandaid: this.blowout.hasVisibleBandaid(),
+      willOverload,
+      onSwallowed: () => {
+        this.bellyJiggleVel += entryPort === 'logo' ? 10.5 : 8.5;
+        this.ripples.push({
+          x: landmarks.belly.x, y: landmarks.belly.y, r: 10,
+          targetR: landmarks.belly.rx * 0.95, alpha: 0.85,
+          color: 0x2563eb, width: 3.0, inward: false,
+        });
+        return onSwallowed?.();
+      },
+    });
+  }
+
   onTaskStart(task, landmarks, opts = {}) {
     const entryPort = opts.entryPort || this.resolveEntryPort();
-    if (task && task.agent === 'dsh' && this.dafeiyu) {
-      this._pendingDshIds.add(task.id);
-      const prevLen = this._lastRawQueues?.running?.length || 0;
-      const willOverload = this.blowout.enabled && prevLen + 1 >= this.blowout.threshold;
-      this.dafeiyu.trigger(task, landmarks, {
-        targetPort: entryPort,
-        hasBandaid: this.blowout.hasVisibleBandaid(),
-        willOverload,
-        onSwallowed: () => {
-          this._pendingDshIds.delete(task.id);
-          this.bellyJiggleVel += entryPort === 'logo' ? 10.5 : 8.5;
-          this.ripples.push({
-            x: landmarks.belly.x,
-            y: landmarks.belly.y,
-            r: 10,
-            targetR: landmarks.belly.rx * 0.95,
-            alpha: 0.85,
-            color: 0x2563eb,
-            width: 3.0,
-            inward: false,
-          });
-          if (willOverload && this._lastRawQueues) {
-            setTimeout(() => {
-              this.blowout.checkAutoTrigger(this._lastRawQueues.running, landmarks);
-            }, 180);
-          }
-        },
-      });
-      return entryPort;
-    }
-
     if (entryPort === 'logo') {
       const sx = Math.min(this.app.renderer.screen.width - 42, landmarks.logo.x + landmarks.bounds.width * 0.68);
       const sy = landmarks.logo.y + 42;
@@ -688,6 +695,7 @@ export class DarioPetRenderer {
   }
 
   clearVisuals() {
+    this.dockOffset = 0;
     for (const e of this.dockSprites.values()) this._destroySprite(e.sprite);
     this.dockSprites.clear();
     if (this.dockHintSprite) {
@@ -711,7 +719,6 @@ export class DarioPetRenderer {
     this.bellyShadowSprite.visible = false;
     this.bellyDomeSprite.visible = false;
     this.blowout.reset();
-    this._pendingDshIds.clear();
     this.dafeiyu.reset();
   }
 
@@ -737,12 +744,7 @@ export class DarioPetRenderer {
 
   applyModelReactions(coreModel, dtSec, queues, landmarks) {
     this.time += dtSec;
-    this._lastRawQueues = queues;
-    const effRunning = this._pendingDshIds.size
-      ? queues.running.filter((t) => !this._pendingDshIds.has(t.id))
-      : queues.running;
-    const effQueues = { running: effRunning, completed: queues.completed };
-    const runCount = effRunning.length;
+    const runCount = (this.hooks.servedTasks?.(queues.running) ?? queues.running).length;
 
     if (this.mood.eatTimer > 0) this.mood.eatTimer = Math.max(0, this.mood.eatTimer - dtSec);
     if (this.mood.logoEatTimer > 0) this.mood.logoEatTimer = Math.max(0, this.mood.logoEatTimer - dtSec);
@@ -994,7 +996,7 @@ export class DarioPetRenderer {
       coreModel.setParameterValueById('ParamEyeBallY', Math.max(-1, Math.min(1, dy)));
     }
 
-    if (this.dafeiyu && !this.blowout.active) {
+    if (this.dafeiyu) {
       this.dafeiyu.applyModelReactions(coreModel, dtSec);
       if (typeof this.dafeiyu.logoApertureOverride === 'number') {
         targetAperture = this.dafeiyu.logoApertureOverride;
@@ -1005,7 +1007,7 @@ export class DarioPetRenderer {
     const bo = this.blowout.applyModelReactions(
       coreModel,
       dtSec,
-      effQueues,
+      queues,
       landmarks,
       this.app.renderer.screen.width,
       this.app.renderer.screen.height
@@ -1037,10 +1039,6 @@ export class DarioPetRenderer {
       this.shakeOffset.x *= 0.78;
       this.shakeOffset.y *= 0.78;
     }
-    if (this.dafeiyu) {
-      this.shakeOffset.x += this.dafeiyu.darioKick.x;
-      this.shakeOffset.y += this.dafeiyu.darioKick.y;
-    }
     this.lastHeadAngleX = coreModel.getParameterValueById('ParamAngleX') || 0;
     this.lastHeadAngleY = coreModel.getParameterValueById('ParamAngleY') || 0;
   }
@@ -1054,10 +1052,7 @@ export class DarioPetRenderer {
       headAngleX: this.lastHeadAngleX,
       headAngleY: this.lastHeadAngleY,
     });
-    const effRunRender = this._pendingDshIds.size
-      ? queues.running.filter((t) => !this._pendingDshIds.has(t.id))
-      : queues.running;
-    this._renderBellyDigestion(dtSec, effRunRender, landmarks);
+    this._renderBellyDigestion(dtSec, (this.hooks.servedTasks?.(queues.running) ?? queues.running), landmarks);
     this._renderSideCompletedDock(dtSec, queues.completed, landmarks);
     this._renderLogoPortalGlow(landmarks);
     this._updateEatAnims(dtSec, landmarks);
@@ -1065,20 +1060,16 @@ export class DarioPetRenderer {
     this._updatePopAnims(dtSec, landmarks);
     this._renderParticlesAndRipples(dtSec);
     this.blowout.render(dtSec, landmarks);
-    this.dafeiyu.update(dtSec, landmarks, this.blowout.active, this.app.renderer.screen.width);
+    this.dafeiyu.update(dtSec, landmarks, this.blowout, this.app.renderer.screen.width);
   }
 
   /** 返回当前窗口内可交互的矩形列表（达里奥本体 + 右侧已完成胶囊），供 macOS 透明点击穿透使用 */
   getInteractiveHitRects(landmarks) {
-    const b = landmarks.bounds;
-    const rects = [
-      {
-        x: Math.max(0, b.x - 6),
-        y: Math.max(0, b.y - 6),
-        w: Math.max(120, b.width + 12),
-        h: Math.max(120, b.height + 12),
-      },
-    ];
+    const rects = landmarks.hitRects();
+    if (this.skinManager.hatLayer.visible && !this.blowout.active) {
+      const hat = this.skinManager.hatSprite.getBounds();
+      rects.push({ x: hat.x, y: hat.y, w: hat.width, h: hat.height });
+    }
     for (const entry of this.dockSprites.values()) {
       const sp = entry.sprite;
       if (!sp.visible) continue;
@@ -1096,7 +1087,11 @@ export class DarioPetRenderer {
     this.bellyRimGfx.clear();
     this.bellyHighlightGfx.clear();
 
-    const activeIds = new Set(runningTasks.map((t) => t.id));
+    const cap = this.previewCapacity || this.watermelonMax;
+    const overflow = runningTasks.length > cap;
+    const visible = overflow ? runningTasks.slice(0, cap - 1) : runningTasks;
+    const activeIds = new Set(visible.map(t => t.id));
+    if (overflow) activeIds.add('overflow');
     for (const [id, ob] of this.bellyOrbs.entries()) {
       if (!activeIds.has(id)) {
         this._destroySprite(ob.sprite);
@@ -1110,7 +1105,7 @@ export class DarioPetRenderer {
     this.bellyJiggle += this.bellyJiggleVel * dtSec;
 
     const wm = Math.min(1, Math.max(0, this.bellyBulge));
-    if (runningTasks.length === 0 && wm < 0.02) {
+    if (runningTasks.length === 0 && wm < 0.02 && !this.inspectCapacity && !this.previewCapacity) {
       this.bellyShadowSprite.visible = false;
       this.bellyDomeSprite.visible = false;
       return;
@@ -1169,47 +1164,44 @@ export class DarioPetRenderer {
       });
     }
 
-    const n = runningTasks.length;
-    runningTasks.forEach((task, idx) => {
-      const stillEntering = this.eatAnims.some((a) => a.task.id === task.id && a.t < 0.78);
+    // 肚量是永久工位。放大或缩小时也按可用腹部面积分行，避免多球相互遮住。
+    const inspect = this.inspectCapacity || !!this.previewCapacity;
+    const positions = inspect || overflow ? cap : Math.max(visible.length, 1);
+    const rx = baseRx * 0.98;
+    const ry = Math.max(baseRy * 0.8, availH * 0.54);
+    const { slots, step } = bellySlots(positions, rx, ry);
+    const slotY = (bottomSafeY + topSafeY) * 0.5;
+    const orbScale = Math.min(this.sessionScale * (positions <= 3 ? 1 : 0.94), step / 27);
+    if (inspect && !this.blowout.isHidingBellyOrbs()) {
+      for (const slot of slots.slice(visible.length)) {
+        rg.lineStyle(1.2, 0xb15c2e, 0.55);
+        rg.beginFill(0xfffcf0, 0.56);
+        rg.drawCircle(bx + slot.x, slotY + slot.y, orbScale * 10);
+        rg.endFill();
+      }
+      rg.lineStyle(0);
+    }
+    const items = overflow ? [...visible, {
+      id: 'overflow', visual: { code: '+' + Math.min(99, runningTasks.length - visible.length), hex: '#75422c' },
+    }] : visible;
+    items.forEach((task, idx) => {
+      const slot = slots[idx];
+      const stillEntering = this.eatAnims.some(a => a.task.id === task.id && a.t < 0.78);
       let ob = this.bellyOrbs.get(task.id);
       if (!ob) {
-        const sp = new PIXI.Sprite(this.getBellyOrbTexture(task));
+        const sp = new PIXI.Sprite();
         sp.anchor.set(0.5);
-        sp.position.set(bx, by);
-        sp.scale.set(0.15);
         this.bellyOrbLayer.addChild(sp);
-        ob = {
-          sprite: sp,
-          phase: idx * 2.1 + Math.random() * 1.5,
-          speed: 0.95 + (idx % 3) * 0.32,
-        };
+        ob = { sprite: sp };
         this.bellyOrbs.set(task.id, ob);
       }
-
-      if (stillEntering || this.blowout.isHidingBellyOrbs()) {
-        ob.sprite.alpha = 0;
-        ob.sprite.position.set(bx, by);
-        return;
+      if (ob.task !== task) {
+        ob.sprite.texture = this.getBellyOrbTexture(task);
+        ob.task = task;
       }
-
-      const ang = this.time * ob.speed + (idx * Math.PI * 2) / Math.max(1, n) + ob.phase * 0.2;
-      const spread = n === 1 ? 0.18 : Math.min(0.64, 0.36 + n * 0.055);
-      const u = Math.cos(ang) * spread;
-      const v = Math.sin(ang * 1.2) * spread * 0.82;
-      const zDepth = Math.sqrt(Math.max(0.15, 1 - u * u - v * v));
-
-      const tx = bx + u * domeRx * 0.92;
-      const ty = by + v * domeRy * 0.85;
-      ob.sprite.x += (tx - ob.sprite.x) * Math.min(1, dtSec * 8);
-      ob.sprite.y += (ty - ob.sprite.y) * Math.min(1, dtSec * 8);
-
-      const baseScale = n <= 2 ? 0.94 : Math.max(0.68, 0.98 - n * 0.05);
-      const perspScale = baseScale * (0.78 + zDepth * 0.32);
-      const s = ob.sprite.scale.x + (perspScale - ob.sprite.scale.x) * Math.min(1, dtSec * 8);
-      const squish = 1 + Math.sin(this.time * 4.2 + ob.phase) * 0.05;
-      ob.sprite.scale.set(s * squish, s / squish);
-      ob.sprite.alpha = Math.min(0.65 + zDepth * 0.32, ob.sprite.alpha + dtSec * 4);
+      ob.sprite.visible = !stillEntering && !this.blowout.isHidingBellyOrbs();
+      ob.sprite.position.set(bx + slot.x, slotY + slot.y);
+      ob.sprite.scale.set(orbScale);
     });
 
     const hg = this.bellyHighlightGfx;
@@ -1225,8 +1217,34 @@ export class DarioPetRenderer {
     }
   }
 
+  get compactDock() {
+    return this.sessionScale > 1.15;
+  }
+
+  get dockCapacity() {
+    const height = this.app.renderer.screen.height;
+    return Math.max(1, 1 + Math.floor(((height - 12) / this.sessionScale - 70) / 38));
+  }
+
+  // 停靠和飞入共用坐标，给顶部提示、胶囊阴影和上下浮动留出空间。
+  _dockLayout(count, landmarks) {
+    const { width, height } = this.app.renderer.screen;
+    const rows = Math.max(0, Math.min(count, this.dockCapacity) - 1);
+    const scale = this.sessionScale;
+    const step = 38 * scale;
+    const top = 6 + 46 * scale;
+    const bottom = height - 6 - 24 * scale - rows * step;
+    const baseY = Math.max(top, Math.min(bottom, landmarks.logo.y - Math.min(54, rows * 18) * scale));
+    const body = landmarks.bodyBounds || landmarks.bounds;
+    const baseX = Math.min(width - 96, body.x + body.width + 84);
+    return { baseX, baseY, step, scale };
+  }
+
   _renderSideCompletedDock(dtSec, completedTasks, landmarks) {
-    const activeIds = new Set(completedTasks.map((t) => t.id));
+    const capacity = this.dockCapacity;
+    this.dockOffset = Math.max(0, Math.min(this.dockOffset, completedTasks.length - capacity));
+    const visible = completedTasks.slice(this.dockOffset, this.dockOffset + capacity);
+    const activeIds = new Set(visible.map((t) => t.id));
     for (const [id, entry] of this.dockSprites.entries()) {
       if (!activeIds.has(id)) {
         this._destroySprite(entry.sprite);
@@ -1235,18 +1253,17 @@ export class DarioPetRenderer {
     }
 
     const w = this.app.renderer.screen.width;
-    const baseX = Math.min(w - 108, landmarks.bounds.x + landmarks.bounds.width + 84);
-    const baseY = landmarks.logo.y - Math.min(54, (completedTasks.length - 1) * 18);
+    const { baseX, baseY, step, scale } = this._dockLayout(completedTasks.length, landmarks);
     let headSprite = null;
 
-    completedTasks.forEach((task, idx) => {
-      const isHead = idx === 0;
+    visible.forEach((task, idx) => {
+      const isHead = idx === 0 && this.dockOffset === 0;
       const stillFlying = this.completeAnims.some((a) => a.task.id === task.id);
       let entry = this.dockSprites.get(task.id);
       if (!entry) {
         const sp = new PIXI.Sprite(this.getTaskPillTexture(task, 'completed', isHead));
         sp.anchor.set(0.5);
-        sp.position.set(landmarks.logo.x, landmarks.logo.y);
+        sp.position.set(baseX, baseY + idx * step);
         sp.interactive = true;
         sp.buttonMode = true;
         sp.on('pointerover', () => {
@@ -1261,10 +1278,11 @@ export class DarioPetRenderer {
           if (this.onClickCompletedTask) this.onClickCompletedTask(task.id);
         });
         this.spriteLayer.addChild(sp);
-        entry = { sprite: sp, task, isHead };
+        entry = { sprite: sp, task, isHead, compact: this.compactDock };
         this.dockSprites.set(task.id, entry);
-      } else if (entry.isHead !== isHead) {
+      } else if (entry.isHead !== isHead || entry.compact !== this.compactDock) {
         entry.isHead = isHead;
+        entry.compact = this.compactDock;
         entry.sprite.texture = this.getTaskPillTexture(task, 'completed', isHead);
       }
 
@@ -1274,14 +1292,13 @@ export class DarioPetRenderer {
         return;
       }
       sp.visible = true;
-      if (isHead) headSprite = sp;
+      if (idx === 0) headSprite = sp;
 
-      const bob = Math.sin(this.time * 3 + idx * 0.9) * 3;
+      sp.scale.set(scale * (isHead ? 1.02 + Math.sin(this.time * 5) * 0.02 : 0.92));
+      const bob = Math.sin(this.time * 3 + idx * 0.9) * 3 * scale;
       const tx = Math.min(w - sp.width * 0.52 - 6, baseX + (isHead ? -4 : 0));
-      const ty = baseY + idx * 38 + bob;
-      sp.x += (tx - sp.x) * Math.min(1, dtSec * 10);
-      sp.y += (ty - sp.y) * Math.min(1, dtSec * 10);
-      sp.scale.set(isHead ? 1.02 + Math.sin(this.time * 5) * 0.02 : 0.92);
+      const ty = baseY + idx * step + bob;
+      sp.position.set(tx, ty);
       sp.alpha = isHead ? 1 : 0.86;
 
       if (isHead) {
@@ -1299,14 +1316,17 @@ export class DarioPetRenderer {
 
     // 在队首已完成胶囊正上方显示轻提示标签「点击胶囊或按 ⌘⇧J 直达会话」，让功能一目了然！
     if (headSprite) {
+      const hint = this.getDockHintTexture(completedTasks.length > capacity);
       if (!this.dockHintSprite) {
-        this.dockHintSprite = new PIXI.Sprite(this.getDockHintTexture());
+        this.dockHintSprite = new PIXI.Sprite(hint);
         this.dockHintSprite.anchor.set(0.5);
         this.spriteLayer.addChild(this.dockHintSprite);
       }
-      this.dockHintSprite.visible = !this.dafeiyu?.active;
+      this.dockHintSprite.texture = hint;
+      this.dockHintSprite.visible = !this.hooks.feeding?.();
+      this.dockHintSprite.scale.set(scale);
       const hx = Math.min(w - this.dockHintSprite.width * 0.5 - 6, headSprite.x);
-      const hy = Math.max(16, headSprite.y - 26);
+      const hy = Math.max(14 * scale, headSprite.y - 28 * scale);
       this.dockHintSprite.position.set(hx, hy);
       this.dockHintSprite.alpha = 0.88 + Math.sin(this.time * 3.2) * 0.12;
     } else if (this.dockHintSprite) {
@@ -1469,7 +1489,7 @@ export class DarioPetRenderer {
         const y = inv * inv * a.sy + 2 * inv * u * ctrlY + u * u * landmarks.mouth.y;
         a.sprite.position.set(x, y);
         const shrink = u < 0.65 ? 1 : 1 - ((u - 0.65) / 0.35) * 0.72;
-        a.sprite.scale.set(shrink);
+        a.sprite.scale.set(shrink * this.sessionScale);
         a.sprite.alpha = 1;
       } else {
         if (!a.swallowBurstDone) {
@@ -1594,8 +1614,10 @@ export class DarioPetRenderer {
 
       const u = Math.min(1, (a.t - a.clenchTime) / (a.duration - a.clenchTime));
       const idx = Math.max(0, queues.completed.findIndex((t) => t.id === a.task.id));
-      const destX = Math.min(this.app.renderer.screen.width - 94, landmarks.bounds.x + landmarks.bounds.width + 78);
-      const destY = landmarks.logo.y - Math.min(54, (queues.completed.length - 1) * 18) + idx * 38;
+      const { baseX, baseY, step, scale } = this._dockLayout(queues.completed.length, landmarks);
+      const destX = Math.min(this.app.renderer.screen.width - a.sprite.texture.width * scale * 0.53 - 6, baseX - (idx === 0 ? 4 : 0));
+      const row = Math.max(0, Math.min(idx - this.dockOffset, this.dockCapacity - 1));
+      const destY = baseY + row * step;
 
       if (u < 0.26) {
         const emerge = easeOutBack(u / 0.26);
@@ -1603,7 +1625,7 @@ export class DarioPetRenderer {
           landmarks.logo.x + (destX - landmarks.logo.x) * 0.08 * (u / 0.26),
           landmarks.logo.y - 6 * (u / 0.26)
         );
-        a.sprite.scale.set(0.14 + 0.94 * emerge);
+        a.sprite.scale.set((0.14 + 0.94 * emerge) * scale);
         a.sprite.alpha = Math.min(1, (u / 0.26) * 2.2);
       } else {
         const flyU = (u - 0.26) / 0.74;
@@ -1614,8 +1636,8 @@ export class DarioPetRenderer {
           sx + (destX - sx) * e,
           sy + (destY - sy) * e - Math.sin(flyU * Math.PI) * 52
         );
-        a.sprite.scale.set(1.08 - 0.06 * flyU);
-        a.sprite.alpha = 1;
+        a.sprite.scale.set((1.08 - 0.06 * flyU) * scale);
+        a.sprite.alpha = row === idx - this.dockOffset ? 1 : 1 - flyU;
       }
     }
   }
@@ -1636,7 +1658,7 @@ export class DarioPetRenderer {
       this.topGfx.moveTo(a.sx + (x - a.sx) * 0.35, a.sy + (y - a.sy) * 0.35);
       this.topGfx.lineTo(x, y);
       a.sprite.position.set(x, y);
-      a.sprite.scale.set(1 + u * 0.38);
+      a.sprite.scale.set((1 + u * 0.38) * this.sessionScale);
       a.sprite.alpha = a.t > 0.65 ? Math.max(0, (1 - a.t) / 0.35) : 1;
     }
   }

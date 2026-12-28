@@ -79,10 +79,13 @@ fn main() {
     }
 
     // 读取 stdin（Claude Code / Cursor / Gemini CLI / Windsurf 均通过 stdin 传入 JSON）
+    let is_codex = matches!(agent.as_str(), "codex" | "codex-cli");
     let mut raw_json = positional_json.unwrap_or_default();
     if raw_json.is_empty() && !std::io::stdin().is_terminal() {
         let mut buf = String::new();
-        let _ = std::io::stdin().take(65536).read_to_string(&mut buf);
+        // 长提示词和 Stop 的最终回复可能超过 64 KiB。
+        let limit = if is_codex || agent == "claude-code" { 4 * 1024 * 1024 } else { 65536 };
+        let _ = std::io::stdin().take(limit).read_to_string(&mut buf);
         if buf.trim_start().starts_with('{') {
             raw_json = buf;
         }
@@ -90,7 +93,52 @@ fn main() {
 
     let parsed: Value = serde_json::from_str(&raw_json).unwrap_or(Value::Null);
 
-    // 从各主流 Agent 的真实 JSON 字段提取 session_id / cwd / title（同时兼容 camelCase 与 snake_case）
+    let mut turn_id = None;
+    if is_codex || agent == "claude-code" {
+        let hook = first_str(&parsed, &["hook_event_name", "hookEventName"]);
+        match hook.as_deref() {
+            Some("SubagentStart") => event = "childstart".into(),
+            Some("SubagentStop") => event = "childend".into(),
+            Some("Interrupt") => event = "interrupt".into(),
+            Some("StopFailure") if agent == "claude-code" => {
+                // 仅识别官方的错误类型。不能把登录失败、欠费等归成封号，也不透传错误原文。
+                event = match parsed["error"].as_str() {
+                    Some("rate_limit") => "ratelimit",
+                    Some("account_on_hold") => "accounthold",
+                    _ => "failure",
+                }.into();
+            }
+            _ => {}
+        }
+        let id = first_str(&parsed, &["agent_id", "agentId"]);
+        turn_id = first_str(&parsed, &["turn_id", "turn-id", "turnId", "prompt_id"]);
+        if matches!(event.as_str(), "childstart" | "childend") {
+            // 子代理不能单独跳转，只发送归属、角色和生命周期。
+            if (event == "childend" && is_codex) || json_ack {
+                println!("{{}}");
+            }
+            let parent = first_str(&parsed, &["session_id", "sessionId"]);
+            if let (Some(child_id), Some(parent)) = (id, parent) {
+                let role = first_str(&parsed, &["agent_type", "agentType"])
+                    .unwrap_or_else(|| "助手".into());
+                let payload = json!({
+                    "agent": agent, "event": event, "sessionId": parent, "childId": child_id,
+                    "turnId": turn_id, "title": role.chars().take(28).collect::<String>(),
+                });
+                let _ = post_event(port, &payload.to_string());
+            }
+            return;
+        } else if session_id.is_none() {
+            // 普通 Stop 上的 agent_id 不能结束主会话。
+            if id.is_some() {
+                return;
+            }
+            session_id = first_str(&parsed, &["thread-id", "thread_id", "threadId", "session_id", "sessionId"]);
+            if session_id.is_none() {
+                return;
+            }
+        }
+    }
     if session_id.is_none() {
         session_id = first_str(
             &parsed,
@@ -125,7 +173,7 @@ fn main() {
             .or_else(|| env::current_dir().ok().map(|p| p.to_string_lossy().to_string()));
     }
 
-    if title.is_none() {
+    if title.is_none() && !matches!(event.as_str(), "failure" | "accounthold" | "ratelimit" | "interrupt") {
         title = first_str(
             &parsed,
             &[
@@ -174,6 +222,7 @@ fn main() {
         if let Some(ev_name) = first_str(&parsed, &["hook_event_name", "event", "type"]) {
             let low = ev_name.to_lowercase();
             if low.contains("stop")
+                || (is_codex && low == "interrupt")
                 || low.contains("after")
                 || low.contains("post")
                 || low.contains("complete")
@@ -194,7 +243,13 @@ fn main() {
 
     // 采集 macOS 宿主窗口 / 终端会话定位指纹（含精确 __CFBundleIdentifier、TTY 设备名、tmux socket）
     let term_program = env::var("TERM_PROGRAM").ok();
-    let bundle_id = env::var("__CFBundleIdentifier").ok();
+    let bundle_id = if agent == "codex"
+        && env::var("CODEX_INTERNAL_ORIGINATOR_OVERRIDE").as_deref() == Ok("Codex Desktop")
+    {
+        Some("com.openai.codex".into())
+    } else {
+        env::var("__CFBundleIdentifier").ok()
+    };
     let tty_dev = detect_controlling_tty();
     let tmux_socket = env::var("TMUX")
         .ok()
@@ -203,7 +258,8 @@ fn main() {
     let app_name = infer_app_name(&agent, term_program.as_deref(), bundle_id.as_deref());
     let payload = json!({
         "agent": agent,
-        "event": if event == "end" { "end" } else { "start" },
+        "event": event,
+        "turnId": turn_id,
         "sessionId": session_id,
         "title": title,
         "cwd": cwd,

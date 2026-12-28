@@ -2,7 +2,7 @@
 /**
  * 端到端全插件联调测试脚本：
  * 即使本机未安装某些 Agent 二进制（如 Claude Code / Windsurf / OpenCode），
- * 也通过真实协议载荷 + 编译后的原生 `dario-hook` 二进制，完整验证 6 大主流 Agent 的：
+ * 也通过真实协议载荷 + 编译后的原生 `dario-hook` 二进制，完整验证 7 大主流 Agent 的：
  * 1. stdin / argv JSON 协议解析
  * 2. --json-ack stdout 洁净度 & exit code 0（确保绝不阻塞 IDE）
  * 3. macOS 聚焦指纹采集（iTerm2 / tmux / Cursor workspace / Windsurf / Ghostty）
@@ -50,6 +50,9 @@ function runHook(args, { stdin = '', env = {}, targetPort = port } = {}) {
     const cleanEnv = { ...process.env };
     for (const k of [
       '__CFBundleIdentifier',
+      'CODEX_INTERNAL_ORIGINATOR_OVERRIDE',
+      'ANTIGRAVITY_LS_ADDRESS',
+      'ANTIGRAVITY_CSRF_TOKEN',
       'TERM_PROGRAM',
       'ITERM_SESSION_ID',
       'TMUX',
@@ -306,6 +309,74 @@ for (const sc of scenarios) {
   assert.equal(received[before + 1].event, 'end');
   console.log(`✓ PASS: ${sc.name}`);
 }
+
+for (const agent of ['claude-code', 'codex', 'codex-cli']) {
+  const payload = {
+    agent_id: 'helper', session_id: 'parent', agent_type: 'reviewer',
+    turn_id: 'turn', thread_id: 'unrelated', last_assistant_message: 'private',
+    cwd: '/private/child', transcript_path: '/private/transcript',
+  };
+  const before = received.length;
+  for (const [kind, name] of [['childstart', 'SubagentStart'], ['childend', 'SubagentStop']]) {
+    const result = await runHook(['--agent', agent, '--event', kind], {
+      stdin: JSON.stringify({ ...payload, hook_event_name: name }),
+    });
+    const ev = received.at(-1);
+    assert.equal(ev.event, kind);
+    assert.equal(ev.sessionId, 'parent');
+    assert.equal(ev.childId, 'helper');
+    assert.equal(ev.title, 'reviewer');
+    assert.equal(ev.turnId, 'turn');
+    assert.equal(ev.focusTarget, undefined);
+    assert.ok(!JSON.stringify(ev).includes('private'));
+    if (agent !== 'claude-code' && kind === 'childend') assert.deepEqual(JSON.parse(result.stdout), {});
+  }
+  await runHook(['--agent', agent, '--event', 'end'], {
+    stdin: JSON.stringify({ ...payload, hook_event_name: 'Stop' }),
+  });
+  await runHook(['--agent', agent, '--event', 'childstart'], {
+    stdin: JSON.stringify({ session_id: 'parent' }),
+  });
+  assert.equal(received.length, before + 2);
+  console.log(`✓ PASS: ${agent} 子代理识别、缺失字段和普通 Stop 隔离`);
+}
+
+for (const agent of ['codex', 'codex-cli', 'claude-code']) {
+  await runHook(['--agent', agent, '--event', 'end'], {
+    stdin: JSON.stringify({ session_id: 'interrupt', hook_event_name: 'Interrupt' }),
+  });
+  assert.equal(received.at(-1).event, 'interrupt');
+}
+
+for (const [error, kind] of [
+  ['rate_limit', 'ratelimit'], ['account_on_hold', 'accounthold'],
+  ['authentication_failed', 'failure'], ['server_error', 'failure'],
+]) {
+  await runHook(['--agent', 'claude-code', '--event', 'failure'], {
+    stdin: JSON.stringify({
+      session_id: 'failed-turn', hook_event_name: 'StopFailure', error,
+      error_details: 'private details', last_assistant_message: 'private API error',
+    }),
+  });
+  const ev = received.at(-1);
+  assert.equal(ev.event, kind);
+  assert.equal(ev.sessionId, 'failed-turn');
+  assert.equal(ev.title, null);
+  assert.ok(!JSON.stringify(ev).includes('private'));
+}
+console.log('✓ PASS: 中断与 Claude Code 限额、账号暂停及其他 API 失败隔离');
+
+// 外部 ChatGPT 客户端只需主动上报一对事件，不需要终端会话或 Codex 的线程字段。
+for (const event of ['start', 'end']) {
+  const before = received.length;
+  await runHook(['--agent', 'chatgpt', '--event', event, '--session', 'gpt-1']);
+  assert.equal(received.length, before + 1);
+  const ev = received.at(-1);
+  assert.equal(ev.agent, 'chatgpt');
+  assert.equal(ev.sessionId, 'gpt-1');
+  assert.equal(ev.event, event);
+}
+console.log('✓ PASS: ChatGPT 显式上报同一会话的开始与结束');
 
 const t0 = Date.now();
 const offlineRes = await runHook(['--agent', 'cursor', '--event', 'start', '--json-ack'], {

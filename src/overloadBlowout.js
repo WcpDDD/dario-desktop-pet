@@ -1,4 +1,5 @@
 import * as PIXI from 'pixi.js';
+import { voices } from './claudeQuips.js';
 
 /**
  * 💥 达里奥「过载炸肛 → 喷发 → 道歉倒吸 → 事后创可贴」四幕剧导演引擎
@@ -36,13 +37,16 @@ export class OverloadBlowoutDirector {
     this.bandaidEnabled = true;
     this.cooldown = 0;
     this.lastRunCount = 0;
+    this.waitingForBite = false;
 
     // 当前演出状态
     this.active = false;
+    this.previewing = false;
+    this.previewWithDragon = false;
     this.phase = 'idle'; // 'idle' | 'charge' | 'erupt' | 'vacuum' | 'aftermath'
     this.phaseTime = 0;
     this.totalTime = 0;
-    this.apologySecondFired = false;
+    this.voiceLevel = 0;
 
     // 物理反作用力位移（主循环叠加到 l2dModel.position）
     this.recoilOffset = { x: 0, y: 0 };
@@ -94,10 +98,11 @@ export class OverloadBlowoutDirector {
     this.steamParticles = [];
   }
 
-  setConfig({ enabled, threshold, cooldownSec, bandaidEnabled } = {}) {
+  setConfig({ enabled, threshold, cooldownSec, bandaidEnabled, voiceLevel } = {}) {
+    if (voiceLevel != null) this.voiceLevel = voiceLevel;
     if (typeof enabled === 'boolean') this.enabled = enabled;
     if (typeof threshold === 'number' && Number.isFinite(threshold)) {
-      this.threshold = Math.max(3, Math.min(12, Math.round(threshold)));
+      this.threshold = Math.max(3, Math.round(threshold)); // 基础阈值已由设置校验，另加永久肚量
     }
     if (typeof cooldownSec === 'number' && Number.isFinite(cooldownSec)) {
       this.cooldownSec = Math.max(3, Math.min(60, Math.round(cooldownSec)));
@@ -150,19 +155,24 @@ export class OverloadBlowoutDirector {
     return (this.showBandaid || this.forceBandaid) && this.bandaidAlpha > 0.15;
   }
 
-  reset() {
+  reset({ keepLoad = false } = {}) {
+    this.waitingForBite = false;
     this.active = false;
+    this.previewing = false;
+    this.previewWithDragon = false;
     this.phase = 'idle';
     this.phaseTime = 0;
     this.totalTime = 0;
-    this.cooldown = 0;
     this.bandaidPeel = 0;
     this.bandaidPeelVel = 0;
     this.bandaidPeelTarget = 0;
     this.bandaidPeelTimer = 0;
     this.bandaidSlapRing = null;
-    this.lastRunCount = 0;
-    this.showBandaid = false;
+    if (!keepLoad) {
+      this.cooldown = 0;
+      this.lastRunCount = 0;
+      this.showBandaid = false;
+    }
     this.bandaidAlpha = 0;
     this.bandaidSprite.visible = false;
     this.recoilOffset.x = 0;
@@ -192,6 +202,7 @@ export class OverloadBlowoutDirector {
   /** 同步最新运行中任务数（任务被移除/自动清理时立刻同步冷却与创可贴状态） */
   syncRunCount(n) {
     this.lastRunCount = n;
+    this.waitingForBite = false;
     if (!this.active && n < this.threshold) {
       this.showBandaid = false;
       this.cooldown = Math.min(this.cooldown, 1.0);
@@ -199,41 +210,50 @@ export class OverloadBlowoutDirector {
   }
 
   /** 检查任务数是否跨越过载阈值 */
-  checkAutoTrigger(runningTasks, landmarks) {
+  checkAutoTrigger(runningTasks, landmarks, waitForBite = false, lines) {
     const n = runningTasks.length;
-    const prev = this.lastRunCount;
+    const crossed = this.lastRunCount < this.threshold || this.waitingForBite;
     this.lastRunCount = n;
+    this.waitingForBite = false;
 
     if (n < this.threshold && !this.active) {
       this.showBandaid = false;
     }
 
-    if (!this.enabled || this.active || this.cooldown > 0) return false;
-    if (n >= this.threshold && prev < this.threshold) {
-      this.trigger(runningTasks, landmarks);
-      return true;
-    }
-    return false;
+    if (!this.enabled || this.active || this.cooldown > 0 || n < this.threshold || !crossed) return false;
+    // 临界的球还在盘里时先记下这次越线。并发的开始/完成事件只能更新负载，不能抢先引爆。
+    this.waitingForBite = waitForBite;
+    return !waitForBite && this.trigger(runningTasks, landmarks, { lines });
   }
 
   /** 手动或自动启动整套 4 幕炸肛演出 */
-  trigger(runningTasks, landmarks) {
+  trigger(runningTasks, landmarks, { preview = false, withDragon = false, lines } = {}) {
     if (!landmarks || !landmarks.logo || !landmarks.logo.radius) return false;
+    this.waitingForBite = false;
     this._clearDynamicSprites();
     this.active = true;
+    this.previewing = preview;
+    this.previewWithDragon = preview && withDragon;
     this.phase = 'charge';
     this.phaseTime = 0;
     this.totalTime = 0;
-    this.apologySecondFired = false;
-    this.cooldown = this.cooldownSec;
+    // 开场选定一整段。中途有任务结算升级，也让这四句把同一个梗讲完。
+    this.startedLevel = this.voiceLevel;
+    this.lines = lines ?? (voices[this.startedLevel] ?? voices[0]).overload;
     this.suckedCount = 0;
-    this.showBandaid = false;
-
-    // 准备待喷出的任务快照（若不足 6 个则用当前全部运行任务，至少保证视觉丰满）
-    this._pendingTasks = (runningTasks && runningTasks.length > 0 ? runningTasks : []).slice(0, 8);
+    this._pendingTasks = (runningTasks ?? []).slice(0, 8);
+    if (preview) {
+      // 试播借用现有的球，空位只补贴图，不造会话、不消耗真实过载的冷却。
+      while (this._pendingTasks.length < 6) {
+        this._pendingTasks.push({ visual: { code: 'CC', hex: '#f97316' } });
+      }
+    } else {
+      this.cooldown = this.cooldownSec;
+      this.showBandaid = false;
+    }
     this.totalEjected = this._pendingTasks.length;
 
-    this.onQuip?.('不、不行了…Context 要从后面溢出来了…！！', 'sweat', 2100);
+    this.onQuip?.(this.lines.charge, 'sweat', 2100);
     this.onSfx?.('charge');
     return true;
   }
@@ -458,7 +478,8 @@ export class OverloadBlowoutDirector {
         this.lastRunCount = 0;
       }
     }
-    const targetBa = this.forceBandaid || this.showBandaid ? 1 : 0;
+    const bandage = this.previewing ? this.phase === 'aftermath' && this.bandaidEnabled : this.showBandaid;
+    const targetBa = this.forceBandaid || bandage ? 1 : 0;
     this.bandaidAlpha += (targetBa - this.bandaidAlpha) * Math.min(1, dtSec * 5);
 
     // 创可贴半边掀开/弹回弹簧物理
@@ -522,6 +543,7 @@ export class OverloadBlowoutDirector {
       if (this.phaseTime >= 1.50) {
         this.phase = 'erupt';
         this.phaseTime = 0;
+        this.onQuip?.(this.lines.erupt, 'sweat', 2100);
         this._spawnEruption(landmarks, screenW, screenH);
         jiggleImpulse = -16.5;
       }
@@ -556,7 +578,7 @@ export class OverloadBlowoutDirector {
       if (this.phaseTime >= 1.55) {
         this.phase = 'vacuum';
         this.phaseTime = 0;
-        this.onQuip?.('对不起对不起！！刚才一时没忍住全漏出来了 💦', 'sweat', 2200);
+        this.onQuip?.(this.lines.vacuum, 'sweat', 3800);
         // 锁定每个任务球开始倒吸时的起点
         for (const o of this.ejectedOrbs) {
           o.sx = o.x;
@@ -579,11 +601,6 @@ export class OverloadBlowoutDirector {
 
     // ===== ACT 3: 慌张鞠躬道歉 + 戴森级屁股倒吸 =====
     if (this.phase === 'vacuum') {
-      if (!this.apologySecondFired && this.phaseTime >= 1.60) {
-        this.apologySecondFired = true;
-        this.onQuip?.('别封我号！我这就用 Claude Logo 全吸回去继续算！！', 'sweat', 2300);
-      }
-
       // 疯狂上下点头鞠躬道歉 + 委屈流汗小表情！
       const bow = Math.abs(Math.sin(this.phaseTime * 7.8));
       coreModel.setParameterValueById('ParamEyeLOpen', 0.22);
@@ -648,9 +665,9 @@ export class OverloadBlowoutDirector {
       if (allDone || this.phaseTime >= 4.4) {
         this.phase = 'aftermath';
         this.phaseTime = 0;
-        this.showBandaid = this.bandaidEnabled;
+        if (!this.previewing) this.showBandaid = this.bandaidEnabled;
         this._clearDynamicSprites();
-        this.onQuip?.('呼…全捡回来了，假装刚才什么都没发生过… 🩹', 'sweat', 3400);
+        this.onQuip?.(this.lines.aftermath, 'sweat', 3400);
       }
 
       return {
@@ -670,6 +687,7 @@ export class OverloadBlowoutDirector {
       coreModel.addParameterValueById('ParamAngleY', -6 * (1 - p));
       if (this.phaseTime >= 1.1) {
         this.active = false;
+        this.previewing = false;
         this.phase = 'idle';
       }
       return {

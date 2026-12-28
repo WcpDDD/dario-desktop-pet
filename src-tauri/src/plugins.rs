@@ -24,13 +24,18 @@ pub trait AgentPlugin: Send + Sync {
     fn uninstall(&self) -> Result<String, String>;
 
     fn status(&self) -> AgentPluginStatus {
+        let installed = self.is_installed();
+        let needs_update = !installed && self.source() == "builtin"
+            && matches!(self.id(), "claude-code" | "codex")
+            && session_hook_count(&self.config_path(), self.id()) > 0;
         AgentPluginStatus {
             id: self.id().to_string(),
             name: self.name().to_string(),
             description: self.description().to_string(),
             config_path: self.config_path().to_string_lossy().to_string(),
             detected: self.detect(),
-            installed: self.is_installed(),
+            installed,
+            needs_update,
             source: self.source().to_string(),
             visual: agent_visual_meta(self.id()),
             hook_events: self.hook_events(),
@@ -341,25 +346,111 @@ impl AgentPlugin for AntigravityPlugin {
     }
 }
 
+// Codex 和 Claude Code 都把子代理挂在父 session_id 下。
+const SESSION_EVENTS: [(&str, &str); 5] = [
+    ("UserPromptSubmit", "start"),
+    ("Stop", "end"),
+    ("SubagentStart", "childstart"),
+    ("SubagentStop", "childend"),
+    ("Interrupt", "end"),
+];
+
+fn session_events(agent: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    SESSION_EVENTS
+        .into_iter()
+        .chain((agent == "claude-code").then_some(("StopFailure", "failure")))
+}
+
+fn owns_command(agent: &str, handler: &Value, kind: &str) -> bool {
+    let Some(cmd) = handler.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(bin) = cmd.strip_suffix(&format!(" --agent {agent} --event {}", kind)) else {
+        return false;
+    };
+    let path = Path::new(bin.trim_matches('"'));
+    path.file_name().is_some_and(|name| name == HOOK_MARKER) && quote_shell(path) == bin
+}
+
+fn update_session_hooks(agent: &str, root: &mut Value, bin: Option<&Path>) -> Result<(), String> {
+    let hooks = root
+        .as_object_mut()
+        .ok_or("hooks.json 根节点不是对象")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("hooks 字段不是对象")?;
+    for (event, kind) in session_events(agent) {
+        if bin.is_none() && !hooks.contains_key(event) {
+            continue;
+        }
+        let groups = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("hooks.{} 不是数组", event))?;
+        // 用户可能在同一个 matcher 下配置多个命令，只移除本插件的处理器。
+        groups.retain_mut(|group| {
+            let Some(items) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = items.len();
+            items.retain(|item| !owns_command(agent, item, kind));
+            before == 0 || !items.is_empty()
+        });
+        if let Some(path) = bin {
+            groups.push(json!({"hooks": [{
+                "type": "command", "command": build_hook_cmd(path, agent, kind, false),
+                "timeout": 5
+            }]}));
+        }
+    }
+    Ok(())
+}
+
+fn session_hook_count(path: &Path, agent: &str) -> usize {
+    let Ok(root) = read_json_or_empty(path) else {
+        return 0;
+    };
+    session_events(agent).filter(|(event, kind)| {
+        root["hooks"][*event]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+            .any(|item| owns_command(agent, item, kind))
+    }).count()
+}
+
 /// 1. Claude Code (~/.claude/settings.json)
 pub struct ClaudeCodePlugin;
 impl AgentPlugin for ClaudeCodePlugin {
     fn id(&self) -> &str { "claude-code" }
     fn name(&self) -> &str { "Claude Code" }
-    fn description(&self) -> &str { "监听 UserPromptSubmit（开始）与 Stop（完成），自动捕获终端会话" }
+    fn description(&self) -> &str { "跟踪主任务、子代理、中断和 API 失败，保留终端会话定位" }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".claude").join("settings.json") }
-    fn hook_events(&self) -> Vec<String> { vec!["UserPromptSubmit".into(), "Stop".into()] }
+    fn hook_events(&self) -> Vec<String> { session_events(self.id()).map(|(name, _)| name.into()).collect() }
     fn detect(&self) -> bool {
         resolve_home_dir().join(".claude").exists() || which_exists("claude")
     }
     fn is_installed(&self) -> bool {
-        check_nested_matcher_installed(&self.config_path(), "UserPromptSubmit", "Stop")
+        session_hook_count(&self.config_path(), self.id()) == session_events(self.id()).count()
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
-        install_nested_matcher_hooks(&self.config_path(), hook_bin, self.id(), "UserPromptSubmit", "Stop", false)
+        let path = self.config_path();
+        let mut root = read_json_or_empty(&path)?;
+        update_session_hooks(self.id(), &mut root, Some(hook_bin))?;
+        write_json_pretty(&path, &root)?;
+        Ok("已安装 Claude Code 主会话和子代理 Hook".into())
     }
     fn uninstall(&self) -> Result<String, String> {
-        uninstall_nested_matcher_hooks(&self.config_path(), self.id(), "UserPromptSubmit", "Stop")
+        let path = self.config_path();
+        if path.exists() {
+            let mut root = read_json_or_empty(&path)?;
+            update_session_hooks(self.id(), &mut root, None)?;
+            write_json_pretty(&path, &root)?;
+        }
+        Ok("已卸载 Claude Code Hook".into())
     }
 }
 
@@ -388,6 +479,14 @@ impl AgentPlugin for CursorPlugin {
 /// 3. OpenAI Codex（Desktop App & CLI 双模支持：~/.codex/hooks.json + ~/.codex/config.toml notify）
 pub struct CodexPlugin;
 impl CodexPlugin {
+    fn owns_notify(item: &toml_edit::Item) -> bool {
+        let Some(args) = item.as_array() else { return false };
+        args.get(0).and_then(|v| v.as_str()).and_then(|s| Path::new(s).file_name())
+            .is_some_and(|name| name == HOOK_MARKER)
+            && args.iter().skip(1).map(|v| v.as_str())
+                .eq(["--agent", "codex", "--event", "end"].map(Some))
+    }
+
     fn toml_path(&self) -> PathBuf {
         resolve_home_dir().join(".codex").join("config.toml")
     }
@@ -396,11 +495,11 @@ impl AgentPlugin for CodexPlugin {
     fn id(&self) -> &str { "codex" }
     fn name(&self) -> &str { "Codex (Desktop & CLI)" }
     fn description(&self) -> &str {
-        "同时写入 ~/.codex/hooks.json（UserPromptSubmit/Stop）与 config.toml notify，支持 Codex 桌面版与 CLI（桌面版首次需在 Settings > Hooks 点 Trust）"
+        "跟踪提交、完成、中断和子代理，保留已有 notify。安装后请在 Settings → Hooks 信任命令。"
     }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".codex").join("hooks.json") }
     fn hook_events(&self) -> Vec<String> {
-        vec!["UserPromptSubmit".into(), "Stop".into(), "notify".into()]
+        session_events(self.id()).map(|(event, _)| event.to_string()).collect()
     }
     fn detect(&self) -> bool {
         resolve_home_dir().join(".codex").exists()
@@ -408,50 +507,12 @@ impl AgentPlugin for CodexPlugin {
             || has_app_installed(&["Codex.app", "ChatGPT.app"])
     }
     fn is_installed(&self) -> bool {
-        let hooks_ok = check_nested_matcher_installed(
-            &self.config_path(),
-            "UserPromptSubmit",
-            "Stop",
-        );
-        let notify_ok = fs::read_to_string(self.toml_path())
-            .ok()
-            .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
-            .and_then(|doc| doc.get("notify").map(|item| item.to_string().contains(HOOK_MARKER)))
-            .unwrap_or(false);
-        hooks_ok && notify_ok
+        session_hook_count(&self.config_path(), self.id()) == session_events(self.id()).count()
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
-        // 1) 写入 Codex 官方 ~/.codex/hooks.json（UserPromptSubmit 开始 + Stop 完成，桌面版与 CLI 通用）
         let hooks_path = self.config_path();
         let mut root = read_json_or_empty(&hooks_path)?;
-        let root_obj = root
-            .as_object_mut()
-            .ok_or_else(|| "hooks.json 根节点不是 JSON 对象".to_string())?;
-        let hooks_obj = root_obj
-            .entry("hooks")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or_else(|| "hooks 字段不是 JSON 对象".to_string())?;
-
-        for (ev_key, ev_kind) in [("UserPromptSubmit", "start"), ("Stop", "end")] {
-            let cmd = build_hook_cmd(hook_bin, self.id(), ev_kind, false);
-            let arr = hooks_obj
-                .entry(ev_key)
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .ok_or_else(|| format!("hooks.{} 不是数组", ev_key))?;
-            arr.retain(|entry| !entry.to_string().contains(HOOK_MARKER));
-            arr.push(json!({
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": cmd,
-                        "timeout": 5
-                    }
-                ]
-            }));
-        }
-        write_json_pretty(&hooks_path, &root)?;
+        update_session_hooks(self.id(), &mut root, Some(hook_bin))?;
 
         // 2) 同时无损写入 ~/.codex/config.toml notify 作为完成兜底（兼容旧版 CLI 及未点 Trust 前的完成事件）
         let toml_path = self.toml_path();
@@ -467,6 +528,10 @@ impl AgentPlugin for CodexPlugin {
             .parse::<toml_edit::DocumentMut>()
             .map_err(|e| format!("解析 config.toml 失败: {}", e))?;
 
+        write_json_pretty(&hooks_path, &root)?;
+        if doc.get("notify").is_some_and(|item| !Self::owns_notify(item)) {
+            return Ok("已安装 Codex Hook，保留已有 notify，完成事件由 Stop 处理".into());
+        }
         let mut arr = toml_edit::Array::new();
         arr.push(hook_bin.to_string_lossy().to_string());
         arr.push("--agent");
@@ -486,12 +551,12 @@ impl AgentPlugin for CodexPlugin {
         ))
     }
     fn uninstall(&self) -> Result<String, String> {
-        let _ = uninstall_nested_matcher_hooks(
-            &self.config_path(),
-            self.id(),
-            "UserPromptSubmit",
-            "Stop",
-        );
+        let path = self.config_path();
+        if path.exists() {
+            let mut root = read_json_or_empty(&path)?;
+            update_session_hooks(self.id(), &mut root, None)?;
+            write_json_pretty(&path, &root)?;
+        }
         let toml_path = self.toml_path();
         if toml_path.exists() {
             let text = fs::read_to_string(&toml_path).map_err(|e| e.to_string())?;
@@ -499,7 +564,7 @@ impl AgentPlugin for CodexPlugin {
                 .parse::<toml_edit::DocumentMut>()
                 .map_err(|e| format!("解析 config.toml 失败: {}", e))?;
             if let Some(item) = doc.get("notify") {
-                if item.to_string().contains(HOOK_MARKER) {
+                if Self::owns_notify(item) {
                     doc.remove("notify");
                     fs::write(&toml_path, doc.to_string()).map_err(|e| e.to_string())?;
                 }
@@ -1092,13 +1157,6 @@ impl PluginRegistry {
                 }
             }))
             .unwrap(),
-            "claude-code" => serde_json::to_string_pretty(&json!({
-                "hooks": {
-                    "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent claude-code --event start", bin) }] }],
-                    "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent claude-code --event end", bin) }] }]
-                }
-            }))
-            .unwrap(),
             "cursor" => serde_json::to_string_pretty(&json!({
                 "version": 1,
                 "hooks": {
@@ -1107,10 +1165,11 @@ impl PluginRegistry {
                 }
             }))
             .unwrap(),
-            "codex" => format!(
-                "# 写入 ~/.codex/config.toml\nnotify = [\"{}\", \"--agent\", \"codex\", \"--event\", \"end\"]",
-                hook_bin.display()
-            ),
+            "codex" | "claude-code" => {
+                let mut root = json!({});
+                update_session_hooks(plugin_id, &mut root, Some(hook_bin))?;
+                serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?
+            }
             "gemini-cli" => serde_json::to_string_pretty(&json!({
                 "hooks": {
                     "BeforeAgent": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent gemini-cli --event start --json-ack", bin) }] }],
@@ -1173,6 +1232,42 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn codex_preserves_external_notify_and_shared_matchers() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("DARIO_HOME_OVERRIDE", tmp.path());
+        let plugin = CodexPlugin;
+        let bin = tmp.path().join("Dario Pet/dario-hook");
+        let other = json!({"type": "command", "command": "echo dario-hook"});
+        let group = json!({"hooks": [
+            other.clone(),
+            {"type": "command", "command": build_hook_cmd(&bin, "codex", "end", false)}
+        ]});
+        write_json_pretty(&plugin.config_path(), &json!({"hooks": {"Stop": [group]}})).unwrap();
+        assert!(plugin.status().needs_update);
+        let notify = "notify = [\"my-notifier\", \"dario-hook\"] # preserve\n";
+        fs::write(plugin.toml_path(), notify).unwrap();
+        for _ in 0..2 {
+            plugin.install(&bin).unwrap();
+            assert!(plugin.is_installed());
+            assert!(!plugin.status().needs_update);
+            let root = read_json_or_empty(&plugin.config_path()).unwrap();
+            assert_eq!(root["hooks"]["Stop"].as_array().unwrap().len(), 2);
+            for event in ["Interrupt", "SubagentStart", "SubagentStop"] {
+                assert_eq!(root["hooks"][event].as_array().unwrap().len(), 1);
+            }
+            assert_eq!(fs::read_to_string(plugin.toml_path()).unwrap(), notify);
+        }
+        plugin.uninstall().unwrap();
+        let root = read_json_or_empty(&plugin.config_path()).unwrap();
+        assert_eq!(root["hooks"]["Stop"], json!([{"hooks": [other]}]));
+        assert_eq!(root["hooks"]["Interrupt"], json!([]));
+        assert!(!plugin.status().needs_update);
+        assert_eq!(fs::read_to_string(plugin.toml_path()).unwrap(), notify);
+        std::env::remove_var("DARIO_HOME_OVERRIDE");
+    }
 
     #[test]
     fn all_builtin_and_custom_plugins_install_idempotent_and_uninstall_cleanly() {

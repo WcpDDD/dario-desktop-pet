@@ -12,6 +12,8 @@ const UV_LANDMARKS = {
   // texture_00.png (2048x1024) 实测 UV（top-origin）
   logo: { u: 0.2583, v: 0.3739, ru: 0.0635, rv: 0.1187 },
   belly: { u: 0.2295, v: 0.1363, ru: 0.1077, rv: 0.1523 },
+  // 脸颊、肩膀、两臂在 UV 图右半部的同一块旋转裁片上。
+  shoulders: { u: 0.651, v: 0.36, ru: 0.082, rv: 0.25 },
   mouth: { u: 0.7912, v: 0.2877, ru: 0.052, rv: 0.082 },
   glasses: { u: 0.790, v: 0.105, ru: 0.045, rv: 0.095 },
 };
@@ -22,6 +24,7 @@ export class DarioLandmarks {
     this.rawModel = null;
 
     this.bodyDrawableIdx = -1;
+    this.girth = 0;
     this.mouthDrawableIdx = -1;
     this.glassesDrawableIdx = -1;
 
@@ -89,12 +92,45 @@ export class DarioLandmarks {
     if (this.bodyDrawableIdx >= 0) {
       const uvs = drawables.vertexUvs[this.bodyDrawableIdx];
       const vCount = drawables.vertexCounts[this.bodyDrawableIdx];
+      // 两块裁片各自预计算满级轮廓，保留眼镜、五官和头饰的原始比例。
+      this.adultCut = new Float32Array(vCount * 2);
+      const unit = 1024 / this.rawModel.canvasinfo.PixelsPerUnit;
+      const ease = value => {
+        const x = Math.min(1, Math.max(0, value));
+        return x * x * (3 - 2 * x);
+      };
+      this.shouldersIdx = this._matchRegionOnDrawables(UV_LANDMARKS.shoulders, 1).idx;
+      const upper = drawables.vertexUvs[this.shouldersIdx];
+      this.upperCut = new Float32Array(upper.length);
+      for (let j = 0; j < upper.length; j += 2) {
+        const depth = 1.53 - 2 * upper[j];
+        const side = (vInverted ? 1 - upper[j + 1] : upper[j + 1]) - 0.37;
+        const cheek = ease((Math.abs(side) - 0.068) / 0.084);
+        const arm = ease((Math.abs(side) - 0.13) / 0.26);
+        const fullness = 0.2 + 0.8 * ease((depth - 0.055) / 0.13);
+        // 原画是侧躺的，右臂裁片在上腹边缘截断，外沿要沉入肚皮之下。
+        const shoulder = side > 0 ? 0.038 : 0.134;
+        this.upperCut[j] = Math.sign(side) * unit *
+          (0.075 * cheek * fullness + shoulder * arm * (0.32 + 0.68 * ease(depth / 0.28)));
+        const roll = 0.044 - 0.116 * ease((depth - 0.146) / 0.165);
+        this.upperCut[j + 1] = unit * (roll * arm - 0.009 * cheek * fullness);
+      }
       const logoV = vInverted ? 1 - UV_LANDMARKS.logo.v : UV_LANDMARKS.logo.v;
       const bellyV = vInverted ? 1 - UV_LANDMARKS.belly.v : UV_LANDMARKS.belly.v;
 
       for (let i = 0; i < vCount; i++) {
         const u = uvs[i * 2];
         const v = uvs[i * 2 + 1];
+
+        const depth = vInverted ? 1 - v : v;
+        const dx = (u - 0.225) * 2;
+        const width = 0.215 + 0.69 * ease((depth + 0.027) / 0.35) + 0.04 * ease((depth - 0.308) / 0.145);
+        const drop = 0.244 * ease((depth - 0.042) / 0.435) + 0.03 * ease((depth - 0.54) / 0.26);
+        // 星芒与腹部共用网格，按贴图圆心等比扩展，向外渐退以保留绒边与原始开合。
+        const lx = (u - 0.256) * 2, ly = depth - 0.385;
+        const petal = 1 - ease((Math.hypot(lx, ly) - 0.14) / 0.165);
+        this.adultCut[i * 2] = (dx * width * (1 - petal) + (lx * 0.54 + 0.03) * petal) * unit;
+        this.adultCut[i * 2 + 1] = -(drop * (1 - petal) + (0.24 + ly * 0.54) * petal) * unit;
 
         // Logo 顶点
         const ldu = (u - UV_LANDMARKS.logo.u) / UV_LANDMARKS.logo.ru;
@@ -154,6 +190,25 @@ export class DarioLandmarks {
     };
   }
 
+  // 原生穿透只接受矩形。将当前脸、肩、肚子分条取边界，避免满级外接框挡住两侧桌面。
+  hitRects() {
+    const b = this.bodyBounds;
+    const height = b.height / 12;
+    const strips = Array.from({ length: 12 }, () => ({ left: Infinity, right: -Infinity }));
+    for (const idx of [this.bodyDrawableIdx, this.shouldersIdx]) {
+      const verts = this.rawModel.drawables.vertexPositions[idx];
+      for (let i = 0; i < verts.length; i += 2) {
+        const { x, y } = this._toScreen(verts[i], verts[i + 1]);
+        const strip = strips[Math.max(0, Math.min(11, Math.floor((y - b.y) / height)))];
+        strip.left = Math.min(strip.left, x);
+        strip.right = Math.max(strip.right, x);
+      }
+    }
+    return strips.flatMap(({ left, right }, i) => left > right ? [] : [{
+      x: left - 4, y: b.y + i * height - 4, w: right - left + 8, h: height + 8,
+    }]);
+  }
+
   /**
    * 在 coreModel.update() 之后调用：
    * 施加实时网格变形（肚子鼓胀/消化蠕动 + Claude Logo 张开/猛缩紧），然后更新所有部位屏幕坐标。
@@ -170,7 +225,16 @@ export class DarioLandmarks {
     if (this.bodyDrawableIdx >= 0) {
       const verts = this.rawModel.drawables.vertexPositions[this.bodyDrawableIdx];
 
-      // 1a. 局部肚皮接缝微撑（保持外部橙色身体与双臂完全不变大，突出“只有肚子向前凸起”的 3D 对比！）
+      // Cubism 每帧提供原始坐标。长期体型只由档位决定，空腹不缩回，进食和消化仍走原逻辑。
+      if (this.girth > 0) {
+        const upper = this.rawModel.drawables.vertexPositions[this.shouldersIdx];
+        for (let i = 0; i < upper.length; i++) upper[i] += this.upperCut[i] * this.girth;
+        for (let i = 0; i < verts.length; i++) {
+          verts[i] += this.adultCut[i] * this.girth;
+        }
+      }
+
+      // 1a. 进食时临时鼓起
       if (this.bellyVertexIndices.length > 0) {
         let bsx = 0;
         let bsy = 0;
@@ -300,6 +364,15 @@ export class DarioLandmarks {
       height: b.height,
       cx: b.x + b.width * 0.5,
       cy: b.y + b.height * 0.5,
+    };
+
+    // 命中区和悬停菜单需要覆盖外扩后的腹部，皮肤与头部定位仍使用原包围盒。
+    const pad = b.width * this.girth * 0.34;
+    this.bodyBounds = {
+      ...this.bounds,
+      x: b.x - pad,
+      width: b.width + 2 * pad,
+      height: b.height + this.girth * b.height * 0.235,
     };
 
     // 3. 更新嘴巴屏幕坐标

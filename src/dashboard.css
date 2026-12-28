@@ -420,7 +420,7 @@ code {
 
 .queues-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -476,13 +476,14 @@ code {
 }
 .q-row-title {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--session-scale, 1));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .q-row-sub {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--session-scale, 1));
+  overflow-wrap: anywhere;
   color: var(--muted);
   margin-top: 2px;
 }
@@ -516,7 +517,8 @@ code {
 }
 
 .field input[type="text"],
-.field select {
+.field select,
+#dragon-play {
   background: #0f131c;
   border: 1px solid var(--border);
   color: var(--text);
@@ -530,6 +532,10 @@ code {
   align-items: center;
   gap: 8px;
 }
+
+.feed-tests { flex-wrap: wrap; }
+.feed-tests .muted { font-size: 12px; }
+.feed-tests .btn:disabled { opacity: .5; cursor: default; }
 
 .switch-row {
   display: flex;
@@ -643,4 +649,58 @@ code {
   padding-top: 4px;
   display: flex;
   justify-content: flex-end;
+}
+
+.dash-tabs { overflow-x: auto; }
+.dtab { white-space: nowrap; }
+.child-list { margin-top: 5px; color: #94e4c2; font-size: calc(11.5px * var(--session-scale, 1)); }
+.child-list summary { cursor: pointer; }
+.child-list div { margin: 4px 0 0 12px; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
+.dash-body:has(#panel-growth.active) .howto-strip { display: none; }
+#panel-growth { gap: 11px; }
+#panel-growth :is(h2, h3, p) { margin: 0; }
+#panel-growth h2 { font-size: 17px; }
+#panel-growth h3 { font-size: 14px; font-weight: 600; }
+.growth-header, .growth-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.growth-header div { display: grid; gap: 5px; }
+.growth-header div:last-child { text-align: right; }
+#growth-limit { color: #fdba74; font-size: 15px; }
+.growth-track { background: var(--border); height: 4px; border-radius: 5px; overflow: hidden; }
+#growth-fill { background: #fc995e; height: 100%; }
+.growth-label { margin-top: 4px; }
+.growth-label h3 { display: inline-flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#dragon-play { min-width: 174px; padding: 4px 8px; font-size: 12px; }
+#play-roll-call, #play-overload, #play-reset { color: #ffbf86; border-color: #f9915244; }
+.growth-label span { color: var(--muted); font-size: 11.5px; font-weight: normal; }
+#growth-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+#growth-stages button {
+  border-radius: 10px; border: 1px solid var(--border); color: #e2e8f0;
+  display: grid; justify-items: center; background: var(--panel); padding: 10px 2px; gap: 5px;
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+#growth-stages button[aria-current=true], #growth-stages button:hover {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+}
+#growth-stages img { width: 100%; height: 88px; object-fit: contain; }
+#growth-stages b { font-weight: 600; }
+#growth-stages small { color: var(--muted); font-size: 11px; }
+#growth-stages [aria-current=true] small { color: #fdba74; }
+#awards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#awards article { display: flex; align-items: center; gap: 10px; min-height: 70px; border-radius: 10px; background: var(--panel); padding: 10px 14px 10px 8px; }
+#awards article > div + div { flex: 1; }
+#awards small { color: var(--muted); font-size: 11.5px; float: right; }
+#awards p { margin-top: 4px; font-size: 12px; color: #a8b6ca; line-height: 1.45; }
+#awards .earned strong { color: var(--award); }
+#awards .souvenir { width: 52px; height: 52px; flex-shrink: 0; background-size: 200% 200%; filter: saturate(.38) opacity(.65); }
+#awards .earned .souvenir { filter: drop-shadow(0 2px 4px #0002); }
+#awards .prop { background-image: url('/wardrobe/props.png'); }
+#awards .hat { background-image: url('/wardrobe/hats.png'); }
+#awards .belt { background-image: url('/wardrobe/belts.png'); height: 21px; }
+.cell-1 { background-position: 100% 0; }
+.cell-2 { background-position: 0 100%; }
+.cell-3 { background-position: 100% 100%; }
+@media (max-width: 790px) {
+  #growth-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #awards { grid-template-columns: 1fr; }
 }
