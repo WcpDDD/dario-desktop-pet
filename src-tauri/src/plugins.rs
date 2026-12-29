@@ -100,21 +100,36 @@ fn quote_shell(path: &Path) -> String {
     }
 }
 
-fn build_hook_cmd(hook_bin: &Path, agent_id: &str, event: &str, json_ack: bool) -> String {
-    if json_ack {
-        format!(
-            "{} --agent {} --event {} --json-ack",
-            quote_shell(hook_bin),
-            agent_id,
-            event
-        )
+/// WorkBuddy 在 Windows 下强制使用 Git Bash 执行 Hook，需将反斜杠转为正斜杠防止被 Bash 转义
+fn quote_bash_shell(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.contains(' ') {
+        format!("\"{}\"", s)
     } else {
-        format!(
-            "{} --agent {} --event {}",
-            quote_shell(hook_bin),
-            agent_id,
-            event
-        )
+        s
+    }
+}
+
+fn build_hook_cmd(hook_bin: &Path, agent_id: &str, event: &str, json_ack: bool) -> String {
+    build_hook_cmd_ex(hook_bin, agent_id, event, json_ack, false)
+}
+
+fn build_hook_cmd_ex(
+    hook_bin: &Path,
+    agent_id: &str,
+    event: &str,
+    json_ack: bool,
+    bash_paths: bool,
+) -> String {
+    let bin = if bash_paths {
+        quote_bash_shell(hook_bin)
+    } else {
+        quote_shell(hook_bin)
+    };
+    if json_ack {
+        format!("{} --agent {} --event {} --json-ack", bin, agent_id, event)
+    } else {
+        format!("{} --agent {} --event {}", bin, agent_id, event)
     }
 }
 
@@ -166,6 +181,7 @@ fn has_app_installed(app_names: &[&str]) -> bool {
             "codex" => vec![("Codex", "Codex.exe")],
             "chatgpt" => vec![("ChatGPT", "ChatGPT.exe")],
             "opencode" => vec![("OpenCode", "OpenCode.exe")],
+            "workbuddy" => vec![("WorkBuddy", "WorkBuddy.exe"), ("workbuddy", "WorkBuddy.exe")],
             _ => vec![],
         };
 
@@ -198,7 +214,7 @@ fn has_app_installed(app_names: &[&str]) -> bool {
     false
 }
 
-/// 模式 1：Claude Code / Gemini CLI 嵌套 matcher 数组风格：
+/// 模式 1：Claude Code / Gemini CLI / WorkBuddy 嵌套 matcher 数组风格：
 /// { "hooks": { "<Event>": [ { "matcher": "", "hooks": [ { "type": "command", "command": "..." } ] } ] } }
 fn install_nested_matcher_hooks(
     path: &Path,
@@ -207,6 +223,18 @@ fn install_nested_matcher_hooks(
     start_event: &str,
     end_event: &str,
     json_ack: bool,
+) -> Result<String, String> {
+    install_nested_matcher_hooks_ex(path, hook_bin, agent_id, start_event, end_event, json_ack, false)
+}
+
+fn install_nested_matcher_hooks_ex(
+    path: &Path,
+    hook_bin: &Path,
+    agent_id: &str,
+    start_event: &str,
+    end_event: &str,
+    json_ack: bool,
+    bash_paths: bool,
 ) -> Result<String, String> {
     let mut root = read_json_or_empty(path)?;
     let root_obj = root
@@ -219,7 +247,7 @@ fn install_nested_matcher_hooks(
         .ok_or_else(|| "hooks 字段不是 JSON 对象".to_string())?;
 
     for (ev_key, ev_kind) in [(start_event, "start"), (end_event, "end")] {
-        let cmd = build_hook_cmd(hook_bin, agent_id, ev_kind, json_ack);
+        let cmd = build_hook_cmd_ex(hook_bin, agent_id, ev_kind, json_ack, bash_paths);
         let arr = hooks_obj
             .entry(ev_key)
             .or_insert_with(|| json!([]))
@@ -1156,7 +1184,57 @@ fn which_exists(cmd: &str) -> bool {
     false
 }
 
-/// 插件注册表：自动聚合 6 大内置主流 Agent + ~/.dario-pet/plugins/*.json 用户自定义插件
+// ============================================================================
+// 9. WorkBuddy（腾讯职场 AI 桌面工作台，Claude Code 同构 ~/.workbuddy/settings.json Hooks）
+// ============================================================================
+pub struct WorkBuddyPlugin;
+impl AgentPlugin for WorkBuddyPlugin {
+    fn id(&self) -> &str { "workbuddy" }
+    fn name(&self) -> &str { "WorkBuddy" }
+    fn description(&self) -> &str { "监听 UserPromptSubmit / Stop（写入 ~/.workbuddy/settings.json，Windows 自动兼容 Git Bash 路径）" }
+    fn config_path(&self) -> PathBuf {
+        // 与 WorkBuddy 实机源码对齐：优先读取 WORKBUDDY_CONFIG_DIR（测试隔离时尊重 DARIO_HOME_OVERRIDE）
+        if std::env::var("DARIO_HOME_OVERRIDE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .is_none()
+        {
+            if let Ok(custom_dir) = std::env::var("WORKBUDDY_CONFIG_DIR") {
+                let trimmed = custom_dir.trim();
+                if !trimmed.is_empty() {
+                    return PathBuf::from(trimmed).join("settings.json");
+                }
+            }
+        }
+        resolve_home_dir().join(".workbuddy").join("settings.json")
+    }
+    fn hook_events(&self) -> Vec<String> { vec!["UserPromptSubmit".into(), "Stop".into()] }
+    fn detect(&self) -> bool {
+        resolve_home_dir().join(".workbuddy").exists()
+            || has_app_installed(&["WorkBuddy.app"])
+            || which_exists("workbuddy")
+    }
+    fn is_installed(&self) -> bool {
+        check_nested_matcher_installed(&self.config_path(), "UserPromptSubmit", "Stop")
+    }
+    fn install(&self, hook_bin: &Path) -> Result<String, String> {
+        // WorkBuddy 在 Windows 上强制通过 Git Bash 执行 Hook，开启 bash_paths 将 \ 转为 /
+        install_nested_matcher_hooks_ex(
+            &self.config_path(),
+            hook_bin,
+            "workbuddy",
+            "UserPromptSubmit",
+            "Stop",
+            false,
+            true,
+        )
+    }
+    fn uninstall(&self) -> Result<String, String> {
+        uninstall_nested_matcher_hooks(&self.config_path(), "workbuddy", "UserPromptSubmit", "Stop")
+    }
+}
+
+/// 插件注册表：自动聚合 9 大内置主流 Agent + ~/.dario-pet/plugins/*.json 用户自定义插件
 pub struct PluginRegistry {
     plugins: Vec<Box<dyn AgentPlugin>>,
 }
@@ -1166,6 +1244,7 @@ impl PluginRegistry {
         let mut plugins: Vec<Box<dyn AgentPlugin>> = vec![
             Box::new(AntigravityPlugin),
             Box::new(DshPlugin),
+            Box::new(WorkBuddyPlugin),
             Box::new(ClaudeCodePlugin),
             Box::new(CursorPlugin),
             Box::new(CodexPlugin),
@@ -1285,6 +1364,16 @@ impl PluginRegistry {
                 "# 写入 ~/.dsh/cordis.patch.yml（全局覆盖 dsh web / headless）\n- insert:\n    - id: dario-pet-hook\n      name: '{}'",
                 to_file_uri(&DshPlugin::script_path())
             ),
+            "workbuddy" => {
+                let wb_bin = quote_bash_shell(hook_bin);
+                serde_json::to_string_pretty(&json!({
+                    "hooks": {
+                        "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent workbuddy --event start", wb_bin) }] }],
+                        "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent workbuddy --event end", wb_bin) }] }]
+                    }
+                }))
+                .unwrap()
+            }
             other => format!(
                 "# 通用手动接入：\n{} --agent {} --event start --session <id> --title \"任务标题\"\n{} --agent {} --event end --session <id>",
                 bin, other, bin, other
@@ -1375,6 +1464,7 @@ mod tests {
         for expected in [
             "antigravity",
             "dsh",
+            "workbuddy",
             "claude-code",
             "cursor",
             "codex",
@@ -1411,6 +1501,21 @@ mod tests {
         assert!(!codex_final.contains("dario-hook"));
 
         std::env::remove_var("DARIO_HOME_OVERRIDE");
+    }
+
+    #[test]
+    fn workbuddy_bash_command_uses_forward_slashes() {
+        let cmd = build_hook_cmd_ex(
+            Path::new(r"C:\Users\demo\.dario-pet\bin\dario-hook.exe"),
+            "workbuddy",
+            "start",
+            false,
+            true,
+        );
+        assert_eq!(
+            cmd,
+            "C:/Users/demo/.dario-pet/bin/dario-hook.exe --agent workbuddy --event start"
+        );
     }
 
     #[cfg(windows)]

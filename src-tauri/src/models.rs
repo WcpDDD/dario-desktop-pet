@@ -170,6 +170,14 @@ pub fn agent_visual_meta(agent_id: &str) -> AgentVisualMeta {
             emoji: "🐟".into(),
             hex: "#2563eb".into(),
         },
+        "workbuddy" | "codebuddy" => AgentVisualMeta {
+            id: "workbuddy".into(),
+            name: "WorkBuddy".into(),
+            short: "WB".into(),
+            code: "WB".into(),
+            emoji: "💼".into(),
+            hex: "#0052d9".into(),
+        },
         other => {
             let clean = if other.is_empty() { "agent" } else { other };
             let code: String = clean

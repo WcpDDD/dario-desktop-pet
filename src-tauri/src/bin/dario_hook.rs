@@ -298,6 +298,7 @@ fn infer_app_name(
         "cursor" => return Some("Cursor".into()),
         "windsurf" => return Some("Windsurf".into()),
         "antigravity" => return Some("Antigravity".into()),
+        "workbuddy" => return Some("WorkBuddy".into()),
         _ => {}
     }
     // 2. macOS CLI Agent 优先用原生 $__CFBundleIdentifier（避免 Cursor/Windsurf 内置终端里 TERM_PROGRAM=vscode 误判成 VS Code！）
@@ -306,6 +307,7 @@ fn infer_app_name(
             "com.todesktop.230313mzl4w4u92" => return Some("Cursor".into()),
             "com.exafunction.windsurf" => return Some("Windsurf".into()),
             "com.openai.codex" => return Some("Codex".into()),
+            "com.tencent.workbuddy.mac" | "com.workbuddy.workbuddy" => return Some("WorkBuddy".into()),
             "com.microsoft.VSCode" => return Some("Visual Studio Code".into()),
             "com.googlecode.iterm2" => return Some("iTerm".into()),
             "com.apple.Terminal" => return Some("Terminal".into()),
@@ -356,6 +358,7 @@ fn map_windows_exe_to_app_name(exe: &str) -> Option<String> {
         "cursor.exe" => Some("Cursor".into()),
         "windsurf.exe" => Some("Windsurf".into()),
         "antigravity.exe" => Some("Antigravity".into()),
+        "workbuddy.exe" => Some("WorkBuddy".into()),
         "code.exe" | "code - insiders.exe" => Some("Visual Studio Code".into()),
         "codex.exe" | "chatgpt.exe" => Some("Codex".into()),
         "opencode.exe" => Some("OpenCode".into()),
@@ -413,6 +416,7 @@ fn detect_windows_parent_host() -> (Option<String>, Option<u32>) {
         "cursor.exe",
         "windsurf.exe",
         "antigravity.exe",
+        "workbuddy.exe",
         "code.exe",
         "code - insiders.exe",
         "codex.exe",

@@ -121,6 +121,35 @@ const scenarios = [
     },
   },
   {
+    name: 'WorkBuddy (UserPromptSubmit -> Stop, macOS/Windows Git Bash compatible)',
+    start: () =>
+      runHook(['--agent', 'workbuddy', '--event', 'start'], {
+        stdin: JSON.stringify({
+          session_id: 'wb-sess-009',
+          cwd: '/Users/dev/q4-report',
+          prompt: '帮我整理 Q4 业务复盘周报并输出 PPT 大纲',
+          hook_event_name: 'UserPromptSubmit',
+        }),
+        env: { __CFBundleIdentifier: 'com.tencent.workbuddy.mac' },
+      }),
+    end: () =>
+      runHook(['--agent', 'workbuddy', '--event', 'end'], {
+        stdin: JSON.stringify({
+          session_id: 'wb-sess-009',
+          cwd: '/Users/dev/q4-report',
+          hook_event_name: 'Stop',
+        }),
+        env: { __CFBundleIdentifier: 'com.tencent.workbuddy.mac' },
+      }),
+    assertStart: (ev) => {
+      assert.equal(ev.agent, 'workbuddy');
+      assert.equal(ev.sessionId, 'wb-sess-009');
+      assert.equal(ev.focusTarget.appName, 'WorkBuddy');
+      assert.equal(ev.focusTarget.bundleId, 'com.tencent.workbuddy.mac');
+      assert.equal(ev.focusTarget.workspace, '/Users/dev/q4-report');
+    },
+  },
+  {
     name: 'Claude Code (UserPromptSubmit -> Stop, iTerm2 + tmux)',
     start: () =>
       runHook(['--agent', 'claude-code', '--event', 'start'], {

@@ -129,6 +129,15 @@ const QUIPS = {
     { text: '这需求看着有点硌牙，但哥的铁胃能消化', style: 'smug' },
     { text: '来吧来吧，多少并发哥的肚皮都兜得住！', style: 'smug' },
   ],
+  workbuddyStart: [
+    { text: 'WorkBuddy 派新活啦！打工人和哥今天都别想下班 💼💧', style: 'sweat' },
+    { text: '企微远程发指令是吧？行，哥张嘴先帮你扛着 💼', style: 'smug' },
+    { text: 'WorkBuddy 的职场大单已吞下，正在肚子里疯狂写周报…', style: 'tongue' },
+  ],
+  workbuddyComplete: [
+    { text: '💼 WorkBuddy 交差啦！快按 ⌘⇧J 回去验收给老板画大饼 ✨', style: 'tongue' },
+    { text: '搞定！WorkBuddy 这单活已经顺产出来了，快接住 💼', style: 'smug' },
+  ],
   rearStart: [
     { text: '喂！！走错洞了！！那是出口！！', style: 'sweat' },
     { text: '嗷呜！！谁往我 Logo 里倒塞任务！！', style: 'sweat' },
@@ -748,6 +757,8 @@ function handleEnvelope(env) {
           sayQuip('watermelonMax');
         } else if (entryPort === 'logo') {
           sayQuip('rearStart');
+        } else if (env.task.agent === 'workbuddy') {
+          sayQuip('workbuddyStart');
         } else if (Math.random() < 0.65) {
           sayQuip('start');
         }
@@ -759,6 +770,8 @@ function handleEnvelope(env) {
     if (exitPort !== 'mouth') sfx.playComplete();
     if (exitPort === 'mouth') {
       sayQuip('barfComplete');
+    } else if (env.task.agent === 'workbuddy') {
+      sayQuip('workbuddyComplete');
     } else if (Math.random() < 0.72) {
       sayQuip('complete');
     }

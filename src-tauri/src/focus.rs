@@ -142,6 +142,33 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
         return focus_dsh_web_session(task);
     }
 
+    // 1f. WorkBuddy 腾讯桌面智能体：优先用官方原生深链 `workbuddy://chat/<session_id>` 直达精确会话，
+    //     若无有效 session_id 再兜底按 Bundle ID（国内版 `com.tencent.workbuddy.mac` / 国际版 `com.workbuddy.workbuddy`）激活窗口！
+    if agent_low == "workbuddy" {
+        if is_real_session_id(&task.session_id) {
+            let url = format!("workbuddy://chat/{}", task.session_id.trim());
+            if Command::new("open")
+                .arg(&url)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            {
+                return Ok(format!("已精准切入 WorkBuddy 会话 · {}", task.title));
+            }
+        }
+        let bundle_id = match target.bundle_id.as_deref() {
+            Some(b) if b.eq_ignore_ascii_case("com.workbuddy.workbuddy") => "com.workbuddy.workbuddy",
+            _ => "com.tencent.workbuddy.mac",
+        };
+        return focus_ide_by_bundle_and_project(
+            bundle_id,
+            "WorkBuddy",
+            project_name.as_deref(),
+            workspace,
+            &task.title,
+        );
+    }
+
     // 1e. Windsurf Cascade（注意：windsurf://cascade/newChat 会新建对话，严禁调用！应按 Bundle ID 精准抬起对应工作区窗口）
     if agent_low == "windsurf" {
         return focus_ide_by_bundle_and_project(

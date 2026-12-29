@@ -232,6 +232,32 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
         return focus_cursor_or_grok_build(task, project_name.as_deref());
     }
 
+    // 1b-2. WorkBuddy Desktop App：优先用官方原生深链 `workbuddy://chat/<session_id>` 直达精确会话，
+    //       无有效 session_id 或深链失败时兜底按 `workbuddy.exe` 前置窗口！
+    if agent_low == "workbuddy" {
+        if is_real_session_id(&task.session_id) {
+            let url = format!("workbuddy://chat/{}", task.session_id.trim());
+            if shell_open(&url).is_ok() {
+                return Ok(format!("已精准切入 WorkBuddy 会话 · {}", task.title));
+            }
+        }
+        let wins = enum_visible_windows();
+        let mut kws: Vec<&str> = Vec::new();
+        if let Some(p) = project_name.as_deref() {
+            kws.push(p);
+        }
+        if !task.title.trim().is_empty() {
+            kws.push(task.title.trim());
+        }
+        if let Some(w) = find_best_window(&wins, &["workbuddy.exe"], &kws, target.parent_pid) {
+            force_foreground_hwnd(w.hwnd);
+            return Ok(format!(
+                "已聚焦 WorkBuddy · {}",
+                project_name.as_deref().unwrap_or(&task.title)
+            ));
+        }
+    }
+
     // 1c. Codex Desktop App
     let is_codex_desktop = target
         .parent_exe
