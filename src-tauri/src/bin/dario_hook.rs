@@ -358,7 +358,9 @@ fn map_windows_exe_to_app_name(exe: &str) -> Option<String> {
         "cursor.exe" => Some("Cursor".into()),
         "windsurf.exe" => Some("Windsurf".into()),
         "antigravity.exe" => Some("Antigravity".into()),
-        "workbuddy.exe" => Some("WorkBuddy".into()),
+        "workbuddy-app.exe" | "workbuddy.exe" | "workbuddy-ai-app.exe" | "workbuddy-ai.exe" => {
+            Some("WorkBuddy".into())
+        }
         "code.exe" | "code - insiders.exe" => Some("Visual Studio Code".into()),
         "codex.exe" | "chatgpt.exe" => Some("Codex".into()),
         "opencode.exe" => Some("OpenCode".into()),
@@ -416,7 +418,10 @@ fn detect_windows_parent_host() -> (Option<String>, Option<u32>) {
         "cursor.exe",
         "windsurf.exe",
         "antigravity.exe",
+        "workbuddy-app.exe",
         "workbuddy.exe",
+        "workbuddy-ai-app.exe",
+        "workbuddy-ai.exe",
         "code.exe",
         "code - insiders.exe",
         "codex.exe",

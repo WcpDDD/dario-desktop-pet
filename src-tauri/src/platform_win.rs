@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HWND, POINT};
+use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -188,7 +189,40 @@ pub fn current_cursor_pos() -> Option<(f64, f64)> {
     Some((pt.x as f64, pt.y as f64))
 }
 
-/// 使用 ShellExecuteW 安全打开 URL / Deep Link（cursor://、codex://、opencode://、http(s)://）
+/// 检查指定 URL 协议（如 `workbuddy` / `workbuddy-ai`）是否已在 Windows 注册表注册，
+/// 避免未安装对应客户端时触发系统「在 Microsoft Store 中查找应用」弹窗，同时支持自动识别国区/海外版协议。
+pub fn is_url_protocol_registered(scheme: &str) -> bool {
+    let trimmed = scheme.trim().trim_end_matches(':');
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '+' || c == '.')
+    {
+        return false;
+    }
+    let subkey = to_wide_null(&format!("Software\\Classes\\{}", trimmed));
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut hkey = HKEY::default();
+        let status = unsafe {
+            RegOpenKeyExW(
+                root,
+                PCWSTR(subkey.as_ptr()),
+                0,
+                KEY_READ,
+                &mut hkey,
+            )
+        };
+        if status.is_ok() {
+            unsafe {
+                let _ = RegCloseKey(hkey);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// 使用 ShellExecuteW 安全打开 URL / Deep Link（cursor://、codex://、opencode://、workbuddy://、http(s)://）
 pub fn shell_open(target: &str) -> Result<(), String> {
     let verb = to_wide_null("open");
     let file = to_wide_null(target);
@@ -404,5 +438,12 @@ mod tests {
     fn cursor_pos_returns_some_on_windows() {
         let pos = current_cursor_pos();
         assert!(pos.is_some());
+    }
+
+    #[test]
+    fn url_protocol_registry_probe_works() {
+        assert!(is_url_protocol_registered("http"));
+        assert!(!is_url_protocol_registered("dario-definitely-nonexistent-scheme-xyz"));
+        assert!(!is_url_protocol_registered("bad scheme/../../"));
     }
 }

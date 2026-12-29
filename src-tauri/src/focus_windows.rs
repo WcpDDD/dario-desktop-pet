@@ -9,7 +9,10 @@
 //! - Windows Terminal / WezTerm / WSL tmux / PowerShell / Git Bash：窗格/标签页/窗口级精准聚焦
 
 use crate::models::{FocusTarget, TaskItem};
-use crate::platform_win::{force_foreground_hwnd, read_antigravity_title_sqlite, shell_open, CREATE_NO_WINDOW};
+use crate::platform_win::{
+    force_foreground_hwnd, is_url_protocol_registered, read_antigravity_title_sqlite, shell_open,
+    CREATE_NO_WINDOW,
+};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -212,17 +215,24 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
     // =========================================================================
 
     // 1a. Antigravity（单窗口多会话：激活窗口 → Ctrl+K → Ctrl+A → Ctrl+V → Enter）
+    //     注意：仅在任务本身是 Antigravity 或属于终端 CLI Agent（非 WorkBuddy/Cursor/Windsurf/DSH 等独立 GUI 应用）
+    //     时才按 parent_exe == "antigravity.exe" 路由，避免在 Antigravity 内拉起其它独立 GUI Agent 时被误劫持！
+    let is_dedicated_other_gui = matches!(
+        agent_low.as_str(),
+        "cursor" | "workbuddy" | "windsurf" | "dsh" | "deepseek-harness" | "deepseek"
+    );
     if agent_low == "antigravity"
-        || target
-            .app_name
-            .as_deref()
-            .map(|a| a.eq_ignore_ascii_case("Antigravity"))
-            .unwrap_or(false)
-        || target
-            .parent_exe
-            .as_deref()
-            .map(|e| e.eq_ignore_ascii_case("antigravity.exe"))
-            .unwrap_or(false)
+        || (!is_dedicated_other_gui
+            && (target
+                .app_name
+                .as_deref()
+                .map(|a| a.eq_ignore_ascii_case("Antigravity"))
+                .unwrap_or(false)
+                || target
+                    .parent_exe
+                    .as_deref()
+                    .map(|e| e.eq_ignore_ascii_case("antigravity.exe"))
+                    .unwrap_or(false)))
     {
         return focus_antigravity_conversation(task, project_name.as_deref());
     }
@@ -232,15 +242,16 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
         return focus_cursor_or_grok_build(task, project_name.as_deref());
     }
 
-    // 1b-2. WorkBuddy Desktop App：优先用官方原生深链 `workbuddy://chat/<session_id>` 直达精确会话，
-    //       无有效 session_id 或深链失败时兜底按 `workbuddy.exe` 前置窗口！
+    // 1b-2. WorkBuddy Desktop App（Windows 实机主进程为 `versions/<ver>/WorkBuddy-app.exe`，启动器为 `WorkBuddy.exe`）：
+    //       先校验协议注册（国区 `workbuddy://` / 海外 `workbuddy-ai://`）避免弹出 Store 提示框，
+    //       触发深链切会话后同步强制前置 `WorkBuddy-app.exe` 主窗绕过 Windows 前台锁；无有效 session_id 时直接按进程前置！
     if agent_low == "workbuddy" {
-        if is_real_session_id(&task.session_id) {
-            let url = format!("workbuddy://chat/{}", task.session_id.trim());
-            if shell_open(&url).is_ok() {
-                return Ok(format!("已精准切入 WorkBuddy 会话 · {}", task.title));
-            }
-        }
+        const WORKBUDDY_EXES: &[&str] = &[
+            "workbuddy-app.exe",
+            "workbuddy.exe",
+            "workbuddy-ai-app.exe",
+            "workbuddy-ai.exe",
+        ];
         let wins = enum_visible_windows();
         let mut kws: Vec<&str> = Vec::new();
         if let Some(p) = project_name.as_deref() {
@@ -249,7 +260,28 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
         if !task.title.trim().is_empty() {
             kws.push(task.title.trim());
         }
-        if let Some(w) = find_best_window(&wins, &["workbuddy.exe"], &kws, target.parent_pid) {
+        if is_real_session_id(&task.session_id) {
+            let scheme = if is_url_protocol_registered("workbuddy") {
+                Some("workbuddy")
+            } else if is_url_protocol_registered("workbuddy-ai") {
+                Some("workbuddy-ai")
+            } else {
+                None
+            };
+            if let Some(proto) = scheme {
+                let url = format!("{}://chat/{}", proto, task.session_id.trim());
+                if shell_open(&url).is_ok() {
+                    // 给单实例转发 IPC 留出极短窗口后主动拉起主窗，避免任务栏仅橙色闪烁不置顶
+                    thread::sleep(Duration::from_millis(120));
+                    let fresh_wins = enum_visible_windows();
+                    if let Some(w) = find_best_window(&fresh_wins, WORKBUDDY_EXES, &kws, target.parent_pid) {
+                        force_foreground_hwnd(w.hwnd);
+                    }
+                    return Ok(format!("已精准切入 WorkBuddy 会话 · {}", task.title));
+                }
+            }
+        }
+        if let Some(w) = find_best_window(&wins, WORKBUDDY_EXES, &kws, target.parent_pid) {
             force_foreground_hwnd(w.hwnd);
             return Ok(format!(
                 "已聚焦 WorkBuddy · {}",
@@ -901,6 +933,9 @@ fn resolve_windows_display_name(agent: &str, target: &FocusTarget) -> String {
             "cursor.exe" => return "Cursor".into(),
             "windsurf.exe" => return "Windsurf".into(),
             "antigravity.exe" => return "Antigravity".into(),
+            "workbuddy-app.exe" | "workbuddy.exe" | "workbuddy-ai-app.exe" | "workbuddy-ai.exe" => {
+                return "WorkBuddy".into();
+            }
             "code.exe" | "code - insiders.exe" => return "Visual Studio Code".into(),
             "codex.exe" | "chatgpt.exe" => return "Codex".into(),
             "opencode.exe" => return "OpenCode".into(),
@@ -917,6 +952,7 @@ fn resolve_windows_display_name(agent: &str, target: &FocusTarget) -> String {
         "cursor" => "Cursor".into(),
         "windsurf" => "Windsurf".into(),
         "antigravity" => "Antigravity".into(),
+        "workbuddy" => "WorkBuddy".into(),
         "codex" => "Codex".into(),
         "opencode" => "OpenCode".into(),
         _ => "Windows Terminal".into(),
@@ -934,6 +970,17 @@ fn infer_fallback_exes(agent: &str, target: &FocusTarget) -> (Vec<&'static str>,
     }
     if low_app.contains("antigravity") {
         return (vec!["antigravity.exe"], label);
+    }
+    if low_app.contains("workbuddy") {
+        return (
+            vec![
+                "workbuddy-app.exe",
+                "workbuddy.exe",
+                "workbuddy-ai-app.exe",
+                "workbuddy-ai.exe",
+            ],
+            label,
+        );
     }
     if low_app.contains("visual studio code") || low_app.contains("vscode") {
         return (vec!["code.exe", "code - insiders.exe"], label);

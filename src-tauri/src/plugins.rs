@@ -100,11 +100,22 @@ fn quote_shell(path: &Path) -> String {
     }
 }
 
-/// WorkBuddy 在 Windows 下强制使用 Git Bash 执行 Hook，需将反斜杠转为正斜杠防止被 Bash 转义
+/// WorkBuddy 在 Windows 下强制使用 Git Bash 执行 Hook，需将反斜杠转为正斜杠防止被 Bash 转义，
+/// 且当路径含空格或 Bash 特殊字符时安全加双引号并转义 `$`/`"`/`` ` ``。
 fn quote_bash_shell(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
-    if s.contains(' ') {
-        format!("\"{}\"", s)
+    let needs_quote = s.chars().any(|c| {
+        matches!(
+            c,
+            ' ' | '\t' | '(' | ')' | '&' | ';' | '\'' | '"' | '$' | '`' | '!' | '*' | '?' | '[' | ']'
+        )
+    });
+    if needs_quote {
+        let escaped = s
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`");
+        format!("\"{}\"", escaped)
     } else {
         s
     }
@@ -181,7 +192,12 @@ fn has_app_installed(app_names: &[&str]) -> bool {
             "codex" => vec![("Codex", "Codex.exe")],
             "chatgpt" => vec![("ChatGPT", "ChatGPT.exe")],
             "opencode" => vec![("OpenCode", "OpenCode.exe")],
-            "workbuddy" => vec![("WorkBuddy", "WorkBuddy.exe"), ("workbuddy", "WorkBuddy.exe")],
+            "workbuddy" => vec![
+                ("WorkBuddy", "WorkBuddy.exe"),
+                ("workbuddy", "WorkBuddy.exe"),
+                ("WorkBuddy AI", "WorkBuddy.exe"),
+                ("Tencent\\WorkBuddy", "WorkBuddy.exe"),
+            ],
             _ => vec![],
         };
 
@@ -1193,7 +1209,8 @@ impl AgentPlugin for WorkBuddyPlugin {
     fn name(&self) -> &str { "WorkBuddy" }
     fn description(&self) -> &str { "监听 UserPromptSubmit / Stop（写入 ~/.workbuddy/settings.json，Windows 自动兼容 Git Bash 路径）" }
     fn config_path(&self) -> PathBuf {
-        // 与 WorkBuddy 实机源码对齐：优先读取 WORKBUDDY_CONFIG_DIR（测试隔离时尊重 DARIO_HOME_OVERRIDE）
+        // 与 WorkBuddy 实机源码对齐：优先读取 WORKBUDDY_CONFIG_DIR（测试隔离时尊重 DARIO_HOME_OVERRIDE），
+        // 海外版目录 `~/.workbuddy-ai` 存在且 `~/.workbuddy` 不存在时自动适配。
         if std::env::var("DARIO_HOME_OVERRIDE")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -1206,13 +1223,32 @@ impl AgentPlugin for WorkBuddyPlugin {
                 }
             }
         }
-        resolve_home_dir().join(".workbuddy").join("settings.json")
+        let home = resolve_home_dir();
+        let cn_dir = home.join(".workbuddy");
+        let global_dir = home.join(".workbuddy-ai");
+        if !cn_dir.exists() && global_dir.exists() {
+            global_dir.join("settings.json")
+        } else {
+            cn_dir.join("settings.json")
+        }
     }
     fn hook_events(&self) -> Vec<String> { vec!["UserPromptSubmit".into(), "Stop".into()] }
     fn detect(&self) -> bool {
-        resolve_home_dir().join(".workbuddy").exists()
+        let cfg_dir_exists = self
+            .config_path()
+            .parent()
+            .map(|d| d.exists())
+            .unwrap_or(false);
+        #[cfg(target_os = "windows")]
+        let proto_registered = crate::platform_win::is_url_protocol_registered("workbuddy")
+            || crate::platform_win::is_url_protocol_registered("workbuddy-ai");
+        #[cfg(not(target_os = "windows"))]
+        let proto_registered = false;
+
+        cfg_dir_exists
             || has_app_installed(&["WorkBuddy.app"])
             || which_exists("workbuddy")
+            || proto_registered
     }
     fn is_installed(&self) -> bool {
         check_nested_matcher_installed(&self.config_path(), "UserPromptSubmit", "Stop")
@@ -1515,6 +1551,17 @@ mod tests {
         assert_eq!(
             cmd,
             "C:/Users/demo/.dario-pet/bin/dario-hook.exe --agent workbuddy --event start"
+        );
+        let spaced = build_hook_cmd_ex(
+            Path::new(r"C:\Users\John (Work)\.dario-pet\bin\dario-hook.exe"),
+            "workbuddy",
+            "end",
+            false,
+            true,
+        );
+        assert_eq!(
+            spaced,
+            "\"C:/Users/John (Work)/.dario-pet/bin/dario-hook.exe\" --agent workbuddy --event end"
         );
     }
 
