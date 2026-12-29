@@ -5,6 +5,8 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { DarioLandmarks } from './petLandmarks.js';
 import { DarioPetRenderer } from './petRenderer.js';
+import { TaikoAudioEngine, TaikoHitController } from './taikoHit.js';
+import { TaikoGameController } from './taikoGame.js';
 
 window.PIXI = PIXI;
 Live2DModel.registerTicker(PIXI.Ticker);
@@ -561,6 +563,113 @@ const renderer = new DarioPetRenderer(
 );
 app.stage.addChild(renderer.container);
 
+// 达里奥太鼓达人摸鱼模式（共享 landmarks + 独立 AudioContext 硬件时钟）
+const taikoAudio = new TaikoAudioEngine();
+let taikoGame = null;
+const taikoHit = new TaikoHitController(app, landmarks, taikoAudio, {
+  onQuip: (text, style, dur) => sayCustomQuip(text, style, dur),
+  onStickPopOut: ({ bonus }) => {
+    if (taikoGame && taikoGame.active && taikoGame.state === 'playing') {
+      taikoGame.score += bonus || 500;
+      taikoGame._setJudge('啵!! +500', 0x34d399);
+      taikoGame._notifyUi();
+    }
+  },
+});
+const taikoScoreEl = document.getElementById('taiko-score');
+const taikoComboEl = document.getElementById('taiko-combo');
+const taikoJudgeStatsEl = document.getElementById('taiko-judge-stats');
+const taikoAiDoneBtn = document.getElementById('taiko-ai-done');
+const taikoSongSelect = document.getElementById('taiko-song-select');
+const taikoDiffBtn = document.getElementById('taiko-diff-btn');
+const taikoPlayBtn = document.getElementById('taiko-play-btn');
+const taikoExportBtn = document.getElementById('taiko-export-btn');
+const taikoMuteBtn = document.getElementById('taiko-mute-btn');
+const taikoFileInput = document.getElementById('taiko-file-input');
+const taikoHudEl = document.getElementById('taiko-hud');
+const taikoBarEl = document.getElementById('taiko-bar');
+let taikoLerp = 0;
+
+const DIFF_LABELS = { casual: '休闲', normal: '标准', oni: '鬼神' };
+const DIFF_ORDER = ['casual', 'normal', 'oni'];
+
+taikoGame = new TaikoGameController(app, taikoHit, {
+  onQuip: (text, style, dur) => sayCustomQuip(text, style, dur),
+  onUiUpdate(ui) {
+    if (taikoScoreEl) taikoScoreEl.textContent = ui.score.toLocaleString();
+    if (taikoComboEl) {
+      taikoComboEl.textContent = ui.combo >= 20 ? `🔥 ${ui.combo} COMBO` : `${ui.combo} COMBO`;
+      taikoComboEl.classList.toggle('fever', ui.combo >= 20);
+    }
+    if (taikoJudgeStatsEl) {
+      taikoJudgeStatsEl.textContent = ui.notice || `良${ui.goodCount} 可${ui.okCount} 漏${ui.missCount}`;
+    }
+    if (taikoDiffBtn) taikoDiffBtn.textContent = DIFF_LABELS[ui.difficulty] || '标准';
+    if (taikoPlayBtn) {
+      taikoPlayBtn.textContent = ui.state === 'playing' ? '⏸ 暂停' : ui.state === 'paused' ? '▶ 继续' : '▶ 开敲';
+    }
+    if (taikoExportBtn) {
+      taikoExportBtn.style.display = ui.canExportTja ? 'inline-block' : 'none';
+    }
+    if (taikoMuteBtn) {
+      const muted = !ui.musicEnabled && !ui.sfxEnabled;
+      taikoMuteBtn.textContent = muted ? '🔇' : '🔊';
+      taikoMuteBtn.classList.toggle('muted', muted);
+    }
+    if (taikoSongSelect) {
+      const curHash = ui.songs.map((s) => s.id).join('|');
+      if (taikoSongSelect.dataset.hash !== curHash) {
+        taikoSongSelect.dataset.hash = curHash;
+        taikoSongSelect.innerHTML = '';
+        for (const s of ui.songs) {
+          const opt = document.createElement('option');
+          opt.value = s.id;
+          opt.textContent = s.title;
+          taikoSongSelect.appendChild(opt);
+        }
+      }
+      if (taikoSongSelect.value !== ui.selectedSongId) {
+        taikoSongSelect.value = ui.selectedSongId;
+      }
+    }
+  },
+});
+app.stage.addChild(taikoHit.fgContainer);
+app.stage.addChild(taikoGame.container);
+window.__darioTaikoHit = taikoHit;
+
+async function refreshCustomTaikoSongs() {
+  if (!isTauri) return;
+  const list = await invoke('list_taiko_songs').catch(() => []);
+  taikoGame.setCustomSongs(list);
+}
+
+async function setTaikoMode(enabled) {
+  const next = !!enabled;
+  if (next === taikoGame.active) return;
+  if (next) {
+    hideGuideCard();
+    document.body.classList.add('taiko-active');
+    document.body.classList.remove('pet-hovered');
+    if (isTauri) {
+      // 太鼓模式下立即放开全窗点击区并切到主线程聚焦键盘，确保 D/F/J/K 与鼠标敲鼓 100% 灵敏！
+      invoke('update_hit_rects', {
+        rects: [{ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight }],
+      }).catch(() => {});
+      invoke('set_pet_keyboard_focus', { enabled: true }).catch(() => {});
+    }
+    await refreshCustomTaikoSongs();
+    taikoGame.open();
+    window.focus();
+    sayCustomQuip('🥁 太鼓摸鱼模式开启！按 F/J 敲屁股、D/K 敲鼓边，或直接拖进任意 MP3 自动打谱！', 'tongue', 4200);
+  } else {
+    taikoGame.close();
+    document.body.classList.remove('taiko-active');
+    if (isTauri) invoke('set_pet_keyboard_focus', { enabled: false }).catch(() => {});
+    sayCustomQuip('呼…切回正经工作模式，老板啥都没看见 😌', 'smug', 2400);
+  }
+}
+
 let cachedRestMouthRel = null;
 let cachedRestBellyRel = null;
 let cachedRestLogoRel = null;
@@ -703,6 +812,9 @@ function tick() {
   }
 
   renderer.applyModelReactions(coreModel, dtSec, queues, landmarks);
+  if (taikoGame.active) {
+    taikoHit.applyModelReactions(coreModel, dtSec);
+  }
 
   const physics = l2dModel.internalModel.physics;
   if (physics) physics.evaluate(coreModel, dtSec);
@@ -711,29 +823,53 @@ function tick() {
 
   const w = app.renderer.screen.width;
   const h = app.renderer.screen.height;
+  // 太鼓模式丝滑把达里奥移到正中上方，下方让出完整横向太鼓卷轴轨道！
+  const taikoTarget = taikoGame.active ? 1 : 0;
+  taikoLerp += (taikoTarget - taikoLerp) * Math.min(1, dtSec * 10);
+
   const swapBounce = renderer.skinManager.getSwapBounceScale();
   const sq = renderer.dafeiyu?.darioSquash || { sx: 1, sy: 1, dy: 0 };
+  const effectivePetScale = petScale * (1 - taikoLerp) + Math.min(petScale, 0.76) * taikoLerp;
+  const tkSx = taikoGame.active ? taikoHit.scaleX : 1.0;
+  const tkSy = taikoGame.active ? taikoHit.scaleY : 1.0;
+  const tkOffX = taikoGame.active ? taikoHit.offsetX + taikoHit.shakeOffset.x : 0;
+  const tkOffY = taikoGame.active ? taikoHit.offsetY + taikoHit.shakeOffset.y : 0;
+  const basePosX = w * (0.34 + 0.16 * taikoLerp);
+  const basePosY = h * (0.56 - 0.145 * taikoLerp);
+
+  l2dModel.rotation = taikoGame.active ? taikoHit.tiltAngle : 0;
   l2dModel.scale.set(
-    baseScale * petScale * swapBounce.sx * sq.sx,
-    baseScale * petScale * swapBounce.sy * sq.sy
+    baseScale * effectivePetScale * swapBounce.sx * sq.sx * tkSx,
+    baseScale * effectivePetScale * swapBounce.sy * sq.sy * tkSy
   );
   l2dModel.position.set(
-    w * 0.34 + renderer.shakeOffset.x + renderer.blowout.recoilOffset.x,
-    h * 0.56 + sq.dy + renderer.shakeOffset.y + renderer.blowout.recoilOffset.y
+    basePosX + renderer.shakeOffset.x + renderer.blowout.recoilOffset.x + tkOffX,
+    basePosY + sq.dy + renderer.shakeOffset.y + renderer.blowout.recoilOffset.y + tkOffY
   );
   l2dModel.updateTransform();
 
-  landmarks.applyDeformationsAndUpdateCoords({
-    logoAperture: renderer.logoAperture,
-    bellyBulge: renderer.bellyBulge,
-    bellyChurn: renderer.bellyChurn,
-    time: elapsedSec,
-  });
+  if (taikoGame.active) {
+    taikoHit.postCoreUpdate(dtSec);
+    renderer.container.visible = false;
+    taikoGame.updateAndRender(dtSec);
+    if (taikoAiDoneBtn) {
+      const doneCnt = queues.completed?.length || 0;
+      taikoAiDoneBtn.classList.toggle('show', doneCnt > 0);
+      if (doneCnt > 0) taikoAiDoneBtn.textContent = `⚡ AI完成 ${doneCnt}`;
+    }
+  } else {
+    renderer.container.visible = true;
+    landmarks.applyDeformationsAndUpdateCoords({
+      logoAperture: renderer.logoAperture,
+      bellyBulge: renderer.bellyBulge,
+      bellyChurn: renderer.bellyChurn,
+      time: elapsedSec,
+    });
+    renderer.render(dtSec, queues, landmarks);
+  }
 
-  renderer.render(dtSec, queues, landmarks);
-
-  // 动不动自动蹦出一句符合当前状态的骚话（每 18~36 秒随机一次；炸肛演出期间不打断道歉台词）
-  if (!renderer.blowout.active && quipsEnabled && elapsedSec >= nextIdleQuipAt) {
+  // 动不动自动蹦出一句符合当前状态的骚话（太鼓游玩或炸肛演出期间不打断！）
+  if (!taikoGame.active && !renderer.blowout.active && quipsEnabled && elapsedSec >= nextIdleQuipAt) {
     nextIdleQuipAt = elapsedSec + 18 + Math.random() * 18;
     if (queues.running.length >= (renderer.watermelonMax || 5)) {
       sayQuip('watermelonMax');
@@ -751,23 +887,27 @@ function tick() {
     renderer.dafeiyu?.setDarioBubbleRect(null);
   }
 
-  // 定期上报可交互命中区给 Rust 原生鼠标穿透守护线程（紧贴达里奥本体 + 脚下迷你控制栏无缝衔接！）
+  // 定期上报可交互命中区给 Rust 原生鼠标穿透守护线程（紧贴达里奥本体 + 脚下迷你控制栏 / 太鼓轨道与操作条无缝衔接！）
   hitRectTimer += dtSec;
   if (isTauri && hitRectTimer >= 0.16) {
     hitRectTimer = 0;
-    const dockPos = positionHoverDock();
     const rects = renderer.getInteractiveHitRects(landmarks);
-    if (dockPos) {
-      // 覆盖从达里奥脚底到迷你控制栏的连续区域，鼠标下移点按钮绝不断触！
-      const w = dockPos.dockW + 16;
-      rects.push({
-        x: Math.max(0, dockPos.cx - w / 2),
-        y: Math.max(0, dockPos.topY - 12),
-        w,
-        h: 52,
-      });
+    if (taikoGame.active) {
+      // 太鼓模式下全窗承接鼠标敲鼓（含外圈咔）与按钮点击，绝不被穿透吞掉导致失焦！
+      rects.length = 0;
+      rects.push({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
+    } else {
+      const dockPos = positionHoverDock();
+      if (dockPos) {
+        const w = dockPos.dockW + 16;
+        rects.push({
+          x: Math.max(0, dockPos.cx - w / 2),
+          y: Math.max(0, dockPos.topY - 12),
+          w,
+          h: 52,
+        });
+      }
     }
-    // 引导卡展示时也纳入命中区，确保「马上演示试一次 / 知道了」可点击！
     if (guideCard.classList.contains('show')) {
       const r = guideCard.getBoundingClientRect();
       rects.push({ x: r.left, y: r.top, w: r.width, h: r.height });
@@ -782,21 +922,26 @@ async function init() {
     autoUpdate: false,
   });
   l2dModel.anchor.set(0.5, 0.5);
-  app.stage.addChildAt(l2dModel, 0);
+  app.stage.addChildAt(taikoHit.bgContainer, 0);
+  app.stage.addChildAt(l2dModel, 1);
 
   coreModel = l2dModel.internalModel.coreModel;
   rawModel = coreModel._model;
   coreModel.saveParameters();
   landmarks.attach(l2dModel, rawModel);
   renderer.attachModel(l2dModel);
+  taikoHit.attachModel(l2dModel, rawModel);
   applyModelTransform();
   sampleStaticRestOffsets();
   app.ticker.add(tick);
   syncFlowButtonUI();
 
   if (!isTauri) {
-    // 浏览器预览测试钩子（方便验证 Live2D 皮肤穿脱与 5/5 西瓜肚吐出效果）
+    // 浏览器预览测试钩子（方便验证 Live2D 皮肤穿脱、西瓜肚吐出与太鼓误塞鼓槌彩蛋）
     window.__darioPreview = {
+      taikoHit,
+      taikoGame,
+      setTaikoMode,
       setSkin: (id) => {
         renderer.setSkin(id, false);
       },
@@ -860,6 +1005,7 @@ async function init() {
     await listen('pet-queue-event', (ev) => handleEnvelope(ev.payload));
     await listen('pet-show-guide', () => showGuideCard());
     await listen('pet-run-tour', () => runInteractiveTutorial());
+    await listen('pet-toggle-taiko', () => setTaikoMode(!taikoGame.active));
     await listen('pet-hover-changed', (ev) => {
       const hovered = !!ev.payload;
       clearTimeout(hoverHideTimer);
@@ -927,6 +1073,21 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 canvas.addEventListener('pointerdown', (e) => {
+  if (taikoGame.active) {
+    // 太鼓模式：鼠标直接敲达里奥！左键点屁股中心 Logo=咚，点左右外圈或右键=咔（零拖拽干扰）
+    const logo = landmarks.logo;
+    const dx = e.clientX - logo.x;
+    const dy = e.clientY - logo.y;
+    const dist = Math.hypot(dx, dy);
+    const side = dx < 0 ? -1 : 1;
+    if (e.button === 2 || dist > Math.max(34, logo.radius * 1.42)) {
+      taikoGame.handleInput('ka', side);
+    } else {
+      taikoGame.handleInput('don', side);
+    }
+    if (isTauri) invoke('set_pet_keyboard_focus', { enabled: true }).catch(() => {});
+    return;
+  }
   if (!isTauri) return;
   if (e.button === 2) {
     invoke('open_dashboard').catch(() => {});
@@ -964,11 +1125,13 @@ canvas.addEventListener(
 );
 
 canvas.addEventListener('dblclick', () => {
+  if (taikoGame.active) return;
   if (isTauri) invoke('open_dashboard').catch(() => {});
 });
 
 canvas.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  if (taikoGame.active) return;
   if (isTauri) invoke('open_dashboard').catch(() => {});
 });
 
@@ -982,9 +1145,129 @@ document.addEventListener('pointerenter', () => {
 document.addEventListener('pointerleave', () => document.body.classList.remove('pet-hovered'));
 
 // 悬停任何按钮时通过 macOS 原生 NSCursor 立即切换为标准超链接小手（解决 NonactivatingPanel 不刷 CSS cursor 问题！）
-document.querySelectorAll('.dock-btn, .guide-btn').forEach((btn) => {
+document.querySelectorAll('.dock-btn, .guide-btn, .t-btn, .taiko-ai-pill').forEach((btn) => {
   btn.addEventListener('pointerenter', () => setNativeCursor('pointer'));
   btn.addEventListener('pointerleave', () => setNativeCursor('default'));
+});
+
+// 太鼓模式键盘控制（D/K=咔，F/J=咚，Space=开始/暂停，Esc=老板键秒退）
+window.addEventListener('keydown', (e) => {
+  if (!taikoGame.active) return;
+  if (e.target?.tagName === 'INPUT') return;
+  if (e.code === 'Escape') {
+    e.preventDefault();
+    setTaikoMode(false);
+    return;
+  }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (document.activeElement?.blur) document.activeElement.blur();
+    taikoGame.togglePause();
+    return;
+  }
+  if (e.repeat) return;
+  if (e.code === 'KeyF') {
+    e.preventDefault();
+    taikoGame.handleInput('don', -1);
+  } else if (e.code === 'KeyJ') {
+    e.preventDefault();
+    taikoGame.handleInput('don', 1);
+  } else if (e.code === 'KeyD') {
+    e.preventDefault();
+    taikoGame.handleInput('ka', -1);
+  } else if (e.code === 'KeyK') {
+    e.preventDefault();
+    taikoGame.handleInput('ka', 1);
+  }
+});
+
+// 支持直接把本地 MP3/WAV/OGG/M4A 拖进窗口自动打谱开敲！
+window.addEventListener('dragover', (e) => {
+  if (!taikoGame.active) return;
+  e.preventDefault();
+});
+window.addEventListener('drop', (e) => {
+  if (!taikoGame.active) return;
+  e.preventDefault();
+  const file = e.dataTransfer?.files?.[0];
+  if (file) taikoGame.importLocalAudioFile(file);
+});
+
+// 太鼓顶部 HUD 拖拽支持（方便太鼓模式下随时挪动桌宠位置）
+taikoHudEl?.addEventListener('pointerdown', (e) => {
+  if (!isTauri || e.button !== 0 || e.target.closest('button')) return;
+  getCurrentWindow().startDragging().catch(() => {});
+});
+
+document.getElementById('dock-taiko')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setTaikoMode(true);
+});
+taikoSongSelect?.addEventListener('change', () => {
+  taikoGame.setSelectedSong(taikoSongSelect.value);
+  taikoSongSelect.blur();
+  if (taikoGame.state === 'playing' || taikoGame.state === 'paused') {
+    taikoGame.startSong(taikoSongSelect.value);
+  }
+});
+taikoDiffBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  taikoDiffBtn.blur();
+  const idx = DIFF_ORDER.indexOf(taikoGame.difficulty);
+  const next = DIFF_ORDER[(idx + 1) % DIFF_ORDER.length];
+  taikoGame.setDifficulty(next);
+  if (taikoGame.state === 'playing') taikoGame.startSong();
+});
+taikoPlayBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  taikoPlayBtn.blur();
+  taikoGame.togglePause();
+  if (isTauri) invoke('set_pet_keyboard_focus', { enabled: true }).catch(() => {});
+  window.focus();
+});
+document.getElementById('taiko-import-btn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  taikoFileInput?.click();
+});
+taikoFileInput?.addEventListener('change', () => {
+  const file = taikoFileInput.files?.[0];
+  if (file) taikoGame.importLocalAudioFile(file);
+  taikoFileInput.value = '';
+});
+document.getElementById('taiko-dir-btn')?.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (isTauri) {
+    await invoke('open_taiko_dir').catch(() => {});
+    setTimeout(() => refreshCustomTaikoSongs(), 1200);
+    showToast('📁 已打开 ~/.dario-pet/taiko/，放进 MP3 或 .tja 曲包即可识别');
+  }
+});
+taikoExportBtn?.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  const exp = taikoGame.buildCurrentTjaExport();
+  if (!exp) return;
+  if (isTauri) {
+    const saved = await invoke('save_taiko_tja', { fileName: exp.fileName, content: exp.content }).catch(() => null);
+    if (saved) {
+      showToast(`💾 已导出谱面到 ~/.dario-pet/taiko/${exp.fileName}`);
+      refreshCustomTaikoSongs();
+    }
+  }
+});
+taikoMuteBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const nextMuted = taikoAudio.musicEnabled || taikoAudio.sfxEnabled;
+  taikoGame.setMusicEnabled(!nextMuted);
+  taikoGame.setSfxEnabled(!nextMuted);
+});
+document.getElementById('taiko-exit-btn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setTaikoMode(false);
+});
+taikoAiDoneBtn?.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  await setTaikoMode(false);
+  if (isTauri) invoke('pop_completed_task', { taskId: null }).catch(() => {});
 });
 
 document.getElementById('guide-close')?.addEventListener('click', (e) => {

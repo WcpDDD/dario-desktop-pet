@@ -207,6 +207,168 @@
         background: #2563eb;
         color: #fff;
       }
+      .dock-btn.taiko {
+        background: rgba(239, 68, 68, 0.30);
+        color: #fef08a;
+        box-shadow: inset 0 0 0 1px rgba(251, 146, 60, 0.65);
+      }
+      .dock-btn.taiko:hover {
+        background: linear-gradient(135deg, #ef4444, #f97316);
+        color: #fff;
+      }
+      body.taiko-active .hover-dock {
+        display: none !important;
+      }
+      body.taiko-active .quip-bubble {
+        top: 42px !important;
+        left: 50% !important;
+        max-width: 390px !important;
+        padding: 5px 11px !important;
+        font-size: 11px !important;
+        transform: translate(-50%, -4px) scale(0.95) !important;
+        z-index: 34;
+      }
+      body.taiko-active .quip-bubble.show {
+        transform: translate(-50%, 0) scale(1) !important;
+      }
+
+      /* 达里奥太鼓达人 · 顶部极简战绩条 & 底部控制条 */
+      .taiko-hud {
+        position: fixed;
+        top: 8px;
+        left: 16px;
+        right: 16px;
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        background: rgba(13, 17, 26, 0.88);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        border: 1px solid rgba(251, 146, 60, 0.55);
+        color: #fff7ed;
+        font-size: 11px;
+        font-weight: 700;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
+        z-index: 35;
+      }
+      body.taiko-active .taiko-hud {
+        display: flex;
+      }
+      .taiko-hud-left,
+      .taiko-hud-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .taiko-score {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #fde68a;
+        font-size: 12.5px;
+      }
+      .taiko-combo {
+        color: #fb923c;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .taiko-combo.fever {
+        color: #facc15;
+        text-shadow: 0 0 8px rgba(250, 204, 21, 0.7);
+      }
+      .taiko-hint {
+        color: #94a3b8;
+        font-size: 10px;
+        font-weight: 600;
+      }
+      .taiko-ai-pill {
+        display: none;
+        border: none;
+        border-radius: 999px;
+        padding: 2px 8px;
+        background: rgba(16, 185, 129, 0.28);
+        border: 1px solid rgba(52, 211, 153, 0.7);
+        color: #a7f3d0;
+        font-size: 10.5px;
+        font-weight: 700;
+        cursor: pointer !important;
+      }
+      .taiko-ai-pill.show {
+        display: inline-flex;
+      }
+
+      .taiko-bar {
+        position: fixed;
+        left: 20px;
+        right: 20px;
+        bottom: 10px;
+        display: none;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 8px;
+        border-radius: 12px;
+        background: rgba(13, 17, 26, 0.92);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(251, 146, 60, 0.5);
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+        z-index: 36;
+      }
+      body.taiko-active .taiko-bar {
+        display: flex;
+      }
+      .taiko-select {
+        flex: 1;
+        min-width: 110px;
+        max-width: 185px;
+        height: 24px;
+        border-radius: 7px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(30, 41, 59, 0.9);
+        color: #f8fafc;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 0 6px;
+        outline: none;
+        cursor: pointer !important;
+      }
+      .t-btn {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f8fafc;
+        border-radius: 7px;
+        height: 24px;
+        padding: 0 7px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer !important;
+        white-space: nowrap;
+        transition: background 0.12s, transform 0.08s;
+      }
+      .t-btn:hover {
+        background: rgba(249, 115, 22, 0.8);
+      }
+      .t-btn:active {
+        transform: scale(0.95);
+      }
+      .t-btn.play {
+        background: linear-gradient(135deg, #ef4444, #f97316);
+        border-color: #fb923c;
+        color: #fff;
+      }
+      .t-btn.exit {
+        background: rgba(239, 68, 68, 0.25);
+        border-color: rgba(248, 113, 113, 0.45);
+        color: #fecaca;
+      }
+      .t-btn.exit:hover {
+        background: #ef4444;
+        color: #fff;
+      }
+      .t-btn.muted {
+        opacity: 0.55;
+      }
       /* 首次使用 / 玩法说明轻卡片（清晰讲透：吃进肚 → Logo 吐出 → ⌘⇧J 直达会话） */
       .guide-card {
         position: fixed;
@@ -302,11 +464,35 @@
     <div class="quip-bubble" id="quip-bubble"></div>
     <div class="mini-toast" id="mini-toast"></div>
     <div class="zoom-pill" id="zoom-pill">92%</div>
+    <div class="taiko-hud" id="taiko-hud">
+      <div class="taiko-hud-left">
+        <span>🥁</span>
+        <span class="taiko-score" id="taiko-score">0</span>
+        <span class="taiko-combo" id="taiko-combo">0 COMBO</span>
+        <span class="taiko-hint" id="taiko-judge-stats">良0 可0</span>
+      </div>
+      <div class="taiko-hud-right">
+        <button class="taiko-ai-pill" id="taiko-ai-done" title="有 AI 任务已完成，点此退出太鼓并弹出会话">⚡ AI完成</button>
+        <span class="taiko-hint">F/J咚 · D/K咔 · 点屁股=咚 · 右键=咔</span>
+      </div>
+    </div>
+    <div class="taiko-bar" id="taiko-bar">
+      <select class="taiko-select" id="taiko-song-select" title="选择内置曲或 ~/.dario-pet/taiko/ 自定义曲目"></select>
+      <button class="t-btn" id="taiko-diff-btn" title="切换难度：休闲 / 标准 / 鬼神">标准</button>
+      <button class="t-btn play" id="taiko-play-btn" title="开始 / 暂停 (Space)">▶ 开敲</button>
+      <button class="t-btn" id="taiko-import-btn" title="导入任意 MP3/WAV/OGG 自动生成鼓点（也支持直接拖入窗口）">📂 选歌</button>
+      <button class="t-btn" id="taiko-dir-btn" title="打开 ~/.dario-pet/taiko/ 曲库目录（支持 .tja 专业谱面）">📁</button>
+      <button class="t-btn" id="taiko-export-btn" title="把当前自动生成的鼓点导出为 .tja 谱面" style="display:none;">💾</button>
+      <button class="t-btn" id="taiko-mute-btn" title="切换音乐与鼓声静音（静音也能靠视觉爽敲）">🔊</button>
+      <button class="t-btn exit" id="taiko-exit-btn" title="老板键秒退回桌宠模式 (Esc)">✕</button>
+      <input type="file" id="taiko-file-input" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" style="display:none;" />
+    </div>
     <div class="hover-dock" id="hover-dock">
       <button class="dock-btn" id="dock-hooks" title="打开控制中心与手动安装各 Agent Hook">🔌 Hook/控制</button>
       <button class="dock-btn pop" id="dock-pop" title="弹出队首已完成任务并切回会话 (⌘⇧J)">⚡ 弹出</button>
       <button class="dock-btn" id="dock-quip" title="戳达里奥蹦一句骚话">💬 骚话</button>
       <button class="dock-btn" id="dock-flow" title="点击切换任务进出模式：正常 / 倒车(屁股进嘴出) / 单口吞吐(屁股进出) / 混沌随机">🟠 正常</button>
+      <button class="dock-btn taiko" id="dock-taiko" title="启动达里奥太鼓达人摸鱼模式（支持自定义音频自动打谱与 .tja 谱面）">🥁 太鼓</button>
       <button class="dock-btn" id="dock-feed" title="模拟喂一个任务测试">＋ 喂</button>
       <button class="dock-btn" id="dock-finish" title="完成最早运行任务">✓ 吐</button>
       <button class="dock-btn quit" id="dock-quit" title="退出达里奥桌宠">⏻</button>

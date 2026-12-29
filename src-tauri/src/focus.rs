@@ -1185,7 +1185,7 @@ mod tests {
             c
         };
         #[cfg(not(windows))]
-        let mut cmd = {
+        let cmd = {
             let mut c = Command::new("/usr/bin/python3");
             c.args(["-c", "print('A' * 150000)"]);
             c

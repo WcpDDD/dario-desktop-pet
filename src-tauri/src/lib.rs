@@ -8,6 +8,7 @@ pub mod plugins;
 pub mod queue;
 pub mod server;
 pub mod skins;
+pub mod taiko;
 
 use models::{
     dario_data_dir, dario_hook_bin_path, hook_binary_filename, resolve_home_dir, AgentPluginStatus,
@@ -37,7 +38,7 @@ use tauri_nspanel::{tauri_panel, ManagerExt as PanelManagerExt, PanelLevel, Webv
 tauri_panel! {
     panel!(DarioPetPanel {
         config: {
-            can_become_key_window: false,
+            can_become_key_window: true,
             is_floating_panel: true
         }
     })
@@ -503,6 +504,91 @@ fn open_skins_dir() -> Result<String, String> {
     Ok(dir.to_string_lossy().to_string())
 }
 
+#[tauri::command]
+fn list_taiko_songs(core: State<'_, Arc<AppCore>>) -> Vec<taiko::TaikoSongDescriptor> {
+    let port = core.settings.lock().unwrap().port;
+    taiko::list_taiko_songs(port)
+}
+
+#[tauri::command]
+fn open_taiko_dir() -> Result<String, String> {
+    let dir = taiko::ensure_taiko_dir_with_readme();
+    #[cfg(target_os = "windows")]
+    platform_win::open_dir_in_explorer(&dir);
+    #[cfg(not(target_os = "windows"))]
+    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn save_taiko_tja(file_name: String, content: String) -> Result<String, String> {
+    let path = taiko::save_taiko_tja(&file_name, &content)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn set_pet_keyboard_focus(app: AppHandle, enabled: bool) {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::{NSApplication, NSWindow, NSWindowStyleMask};
+            use tauri_nspanel::objc2_foundation::MainThreadMarker;
+
+            if let Some(w) = app_c.get_webview_window("pet") {
+                if let Ok(raw_ns_win) = w.ns_window() {
+                    unsafe {
+                        let ns_win: &NSWindow = &*(raw_ns_win as *const NSWindow);
+                        let mut mask = ns_win.styleMask();
+                        if enabled {
+                            mask.remove(NSWindowStyleMask::NonactivatingPanel);
+                        } else {
+                            mask.insert(NSWindowStyleMask::NonactivatingPanel);
+                        }
+                        ns_win.setStyleMask(mask);
+                    }
+                }
+                if enabled {
+                    let _ = w.set_ignore_cursor_events(false);
+                }
+            }
+
+            if enabled {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    let ns_app = NSApplication::sharedApplication(mtm);
+                    #[allow(deprecated)]
+                    ns_app.activateIgnoringOtherApps(true);
+                }
+                if let Ok(panel) = app_c.get_webview_panel("pet") {
+                    panel.set_becomes_key_only_if_needed(false);
+                    panel.make_key_and_order_front();
+                }
+                if let Some(w) = app_c.get_webview_window("pet") {
+                    let _ = w.set_focus();
+                }
+            } else if let Ok(panel) = app_c.get_webview_panel("pet") {
+                panel.set_becomes_key_only_if_needed(true);
+                panel.resign_key_window();
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(w) = app_c.get_webview_window("pet") {
+                platform_win::set_pet_keyboard_focus(&w, enabled);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            if let Some(w) = app_c.get_webview_window("pet") {
+                if enabled {
+                    let _ = w.set_ignore_cursor_events(false);
+                    let _ = w.set_focus();
+                }
+            }
+        }
+    });
+}
+
 fn spawn_overload_demo_tasks(core_bg: Arc<AppCore>, threshold: usize) {
     let target = threshold.clamp(3, 12);
     std::thread::spawn(move || {
@@ -657,6 +743,7 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
     let sub_hooks = Submenu::with_items(app, "🔌 手动安装 / 卸载 Agent Hook", true, &hook_refs)?;
 
     // 子菜单 2：达里奥快捷操控
+    let item_taiko = MenuItem::with_id(app, "act_taiko", "🥁 启动 / 退出太鼓达人摸鱼模式", true, None::<&str>)?;
     let item_quip = MenuItem::with_id(app, "act_quip", "💬 让达里奥蹦一句骚话", true, None::<&str>)?;
     let item_guide = MenuItem::with_id(app, "act_guide", "❓ 显示 3 秒上手指南（快捷键说明）", true, None::<&str>)?;
     let item_tour = MenuItem::with_id(app, "act_tour", "🎬 互动演示一次「吃进 → 吐出 → 快捷键跳转」", true, None::<&str>)?;
@@ -751,6 +838,7 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
         &[
             &item_guide,
             &item_tour,
+            &item_taiko,
             &item_quip,
             &item_sim_start,
             &item_sim_end,
@@ -1249,6 +1337,10 @@ pub fn run() {
             list_skins,
             set_active_skin,
             open_skins_dir,
+            list_taiko_songs,
+            open_taiko_dir,
+            save_taiko_tja,
+            set_pet_keyboard_focus,
             trigger_overload_test,
             trigger_dsh_feed_test,
             trigger_quip,
@@ -1431,6 +1523,9 @@ pub fn run() {
                         }
                         "act_tour" => {
                             let _ = app.emit("pet-run-tour", ());
+                        }
+                        "act_taiko" => {
+                            let _ = app.emit("pet-toggle-taiko", ());
                         }
                         "act_quip" => {
                             let _ = app.emit("pet-trigger-quip", "idle");

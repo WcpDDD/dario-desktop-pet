@@ -63,6 +63,36 @@ pub fn setup_pet_window(win: &tauri::WebviewWindow) {
     let _ = win.show();
 }
 
+/// 太鼓摸鱼模式开关时，在 Windows 下临时移除/恢复 WS_EX_NOACTIVATE，确保 D/F/J/K/Space/Esc 键盘直达 WebView2
+pub fn set_pet_keyboard_focus(win: &tauri::WebviewWindow, enabled: bool) {
+    if let Ok(raw_hwnd) = win.hwnd() {
+        let hwnd = HWND(raw_hwnd.0 as *mut _);
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = if enabled {
+                ex & !(WS_EX_NOACTIVATE.0 as isize)
+            } else {
+                ex | (WS_EX_NOACTIVATE.0 as isize)
+            };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        if enabled {
+            let _ = win.set_ignore_cursor_events(false);
+            force_foreground_hwnd(hwnd);
+            let _ = win.set_focus();
+        }
+    }
+}
+
 /// 强制将指定 HWND 前置（自动还原最小化并通过 AttachThreadInput 绕过 Windows 前台焦点锁）
 pub fn force_foreground_hwnd(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
