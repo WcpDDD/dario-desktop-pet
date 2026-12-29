@@ -254,7 +254,7 @@ export class DafeiyuMaidFeeder {
   _getBubbleTexture(text) {
     if (this.bubbleTexCache.has(text)) return this.bubbleTexCache.get(text);
     const dpr = 2;
-    const font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif';
+    const font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
     const c = document.createElement('canvas');
     const ctx = c.getContext('2d');
     ctx.font = font;

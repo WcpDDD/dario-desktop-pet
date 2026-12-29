@@ -7,12 +7,14 @@ dist/
 # Rust / Tauri build artifacts
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/resources/
 
-# macOS / OS files
+# macOS / Windows / OS files
 .DS_Store
 .AppleDouble
 .LSOverride
 *.dmg
+*.msi
 
 # Logs & temporary files
 *.log

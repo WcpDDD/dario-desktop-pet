@@ -232,7 +232,12 @@ fn is_pid_alive(pid: u32) -> bool {
     err.raw_os_error() == Some(1)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    crate::platform_win::is_pid_alive(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn is_pid_alive(_pid: u32) -> bool {
     true
 }
@@ -278,6 +283,16 @@ mod tests {
     #[test]
     fn reaps_exited_pid() {
         let mut q = QueueManager::new();
+        #[cfg(windows)]
+        let mut child = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .unwrap()
+        };
+        #[cfg(not(windows))]
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", "exit 0"])
             .spawn()

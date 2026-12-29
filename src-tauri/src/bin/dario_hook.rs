@@ -1,9 +1,9 @@
-//! 极薄原生 Rust Hook 上报 CLI (`dario-hook`)
+//! 极薄原生 Rust Hook 上报 CLI (`dario-hook` / `dario-hook.exe`)
 //!
 //! 特点：
 //! - 零重型依赖，冷启动 <5ms，发送 200ms 超时即退出
-//! - 原生兼容 Claude Code / Cursor / Codex / Gemini CLI / Windsurf / OpenCode 各种 stdin / argv JSON 协议
-//! - 自动采集 macOS 宿主终端与 IDE 聚焦指纹（iTerm2 Session / tmux Pane / Kitty / WezTerm / Workspace / 父进程 PID）
+//! - 原生兼容 Claude Code / Cursor / Codex / Gemini CLI / Windsurf / OpenCode / Antigravity 各种 stdin / argv JSON 协议
+//! - 自动采集 macOS / Windows 宿主终端与 IDE 聚焦指纹（iTerm2 / tmux / Kitty / WezTerm / Windows Terminal / 父进程树 / Workspace）
 //! - 无论桌宠是否启动，永远静默 exit 0（--json-ack 时输出 `{}`），绝对不阻塞或破坏任何 Agent
 
 use serde_json::{json, Value};
@@ -79,12 +79,13 @@ fn main() {
     }
 
     // 读取 stdin（Claude Code / Cursor / Gemini CLI / Windsurf 均通过 stdin 传入 JSON）
+    // 带硬超时保护（180ms），防止某些脚本/Shell 保持 stdin 管道打开不关闭时永久阻塞！
     let mut raw_json = positional_json.unwrap_or_default();
     if raw_json.is_empty() && !std::io::stdin().is_terminal() {
-        let mut buf = String::new();
-        let _ = std::io::stdin().take(65536).read_to_string(&mut buf);
-        if buf.trim_start().starts_with('{') {
-            raw_json = buf;
+        if let Some(buf) = read_stdin_with_timeout(Duration::from_millis(180)) {
+            if buf.trim_start().starts_with('{') {
+                raw_json = buf;
+            }
         }
     }
 
@@ -192,15 +193,23 @@ fn main() {
     // 仅在显式传入 --pid 时才做进程存活追踪（避免把 sh -c 临时子壳 PID 误判为已退出导致任务被提前清理！）
     let effective_pid = pid;
 
-    // 采集 macOS 宿主窗口 / 终端会话定位指纹（含精确 __CFBundleIdentifier、TTY 设备名、tmux socket）
+    // 采集宿主窗口 / 终端会话定位指纹（macOS: __CFBundleIdentifier / TTY / tmux；Windows: WT_SESSION / 父进程树）
     let term_program = env::var("TERM_PROGRAM").ok();
     let bundle_id = env::var("__CFBundleIdentifier").ok();
+    let wt_session = env::var("WT_SESSION").ok().filter(|s| !s.trim().is_empty());
+    let (parent_exe, parent_pid) = detect_windows_parent_host();
     let tty_dev = detect_controlling_tty();
     let tmux_socket = env::var("TMUX")
         .ok()
         .and_then(|v| v.split(',').next().map(str::to_string))
         .filter(|s| !s.is_empty());
-    let app_name = infer_app_name(&agent, term_program.as_deref(), bundle_id.as_deref());
+    let app_name = infer_app_name(
+        &agent,
+        term_program.as_deref(),
+        bundle_id.as_deref(),
+        parent_exe.as_deref(),
+        wt_session.as_deref(),
+    );
     let payload = json!({
         "agent": agent,
         "event": if event == "end" { "end" } else { "start" },
@@ -220,6 +229,9 @@ fn main() {
             "weztermPane": env::var("WEZTERM_PANE").ok(),
             "workspace": cwd,
             "windowTitle": exact_conv_title.or_else(|| title.clone()),
+            "wtSession": wt_session,
+            "parentExe": parent_exe,
+            "parentPid": parent_pid,
         }
     });
 
@@ -228,6 +240,16 @@ fn main() {
     if json_ack {
         println!("{{}}");
     }
+}
+
+fn read_stdin_with_timeout(timeout: Duration) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = std::io::stdin().take(65536).read_to_string(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx.recv_timeout(timeout).ok()
 }
 
 fn first_str(val: &Value, keys: &[&str]) -> Option<String> {
@@ -252,15 +274,17 @@ fn infer_app_name(
     agent: &str,
     term_program: Option<&str>,
     bundle_id: Option<&str>,
+    parent_exe: Option<&str>,
+    wt_session: Option<&str>,
 ) -> Option<String> {
-    // 1. 专属 GUI IDE Agent 永远归属自身应用（避免在外部 shell 或跨 IDE 触发时被父进程 $__CFBundleIdentifier 覆盖）
+    // 1. 专属 GUI IDE Agent 永远归属自身应用（避免在外部 shell 或跨 IDE 触发时被父进程覆盖）
     match agent.to_lowercase().as_str() {
         "cursor" => return Some("Cursor".into()),
         "windsurf" => return Some("Windsurf".into()),
         "antigravity" => return Some("Antigravity".into()),
         _ => {}
     }
-    // 2. CLI Agent 优先用 macOS 原生 $__CFBundleIdentifier（避免 Cursor/Windsurf 内置终端里 TERM_PROGRAM=vscode 误判成 VS Code！）
+    // 2. macOS CLI Agent 优先用原生 $__CFBundleIdentifier（避免 Cursor/Windsurf 内置终端里 TERM_PROGRAM=vscode 误判成 VS Code！）
     if let Some(bid) = bundle_id {
         match bid {
             "com.todesktop.230313mzl4w4u92" => return Some("Cursor".into()),
@@ -277,24 +301,145 @@ fn infer_app_name(
             _ => {}
         }
     }
-    let tp = term_program?.to_lowercase();
-    if tp.contains("iterm") {
-        Some("iTerm".into())
-    } else if tp.contains("ghostty") {
-        Some("Ghostty".into())
-    } else if tp.contains("warp") {
-        Some("Warp".into())
-    } else if tp.contains("wezterm") {
-        Some("WezTerm".into())
-    } else if tp.contains("cursor") {
-        Some("Cursor".into())
-    } else if tp.contains("vscode") {
-        Some("Visual Studio Code".into())
-    } else if tp.contains("apple_terminal") {
-        Some("Terminal".into())
-    } else {
-        None
+    // 3. 显式 TERM_PROGRAM 优先于 Windows 通用父进程（保持跨平台/单测可控，除非是模糊的 "vscode" 才由父进程树精确区分 Cursor/Windsurf/Code）
+    if let Some(tp_raw) = term_program {
+        let tp = tp_raw.to_lowercase();
+        if tp.contains("iterm") {
+            return Some("iTerm".into());
+        } else if tp.contains("ghostty") {
+            return Some("Ghostty".into());
+        } else if tp.contains("warp") {
+            return Some("Warp".into());
+        } else if tp.contains("wezterm") {
+            return Some("WezTerm".into());
+        } else if tp.contains("cursor") {
+            return Some("Cursor".into());
+        } else if tp.contains("windsurf") {
+            return Some("Windsurf".into());
+        } else if tp.contains("apple_terminal") {
+            return Some("Terminal".into());
+        } else if tp.contains("vscode") {
+            if let Some(mapped) = parent_exe.and_then(map_windows_exe_to_app_name) {
+                return Some(mapped);
+            }
+            return Some("Visual Studio Code".into());
+        }
     }
+    // 4. Windows 宿主识别：WT_SESSION 或父进程树探测
+    if wt_session.is_some() {
+        return Some("Windows Terminal".into());
+    }
+    if let Some(mapped) = parent_exe.and_then(map_windows_exe_to_app_name) {
+        return Some(mapped);
+    }
+    None
+}
+
+fn map_windows_exe_to_app_name(exe: &str) -> Option<String> {
+    match exe.to_lowercase().as_str() {
+        "cursor.exe" => Some("Cursor".into()),
+        "windsurf.exe" => Some("Windsurf".into()),
+        "antigravity.exe" => Some("Antigravity".into()),
+        "code.exe" | "code - insiders.exe" => Some("Visual Studio Code".into()),
+        "codex.exe" | "chatgpt.exe" => Some("Codex".into()),
+        "opencode.exe" => Some("OpenCode".into()),
+        "windowsterminal.exe" => Some("Windows Terminal".into()),
+        "wezterm-gui.exe" => Some("WezTerm".into()),
+        "alacritty.exe" => Some("Alacritty".into()),
+        "warp.exe" => Some("Warp".into()),
+        "kitty.exe" => Some("kitty".into()),
+        "mintty.exe" => Some("Git Bash".into()),
+        "pwsh.exe" | "powershell.exe" => Some("PowerShell".into()),
+        "cmd.exe" => Some("Command Prompt".into()),
+        _ => None,
+    }
+}
+
+/// Windows 向上遍历父进程树，识别真实的 GUI IDE 或终端宿主（绕开中间 shell/node 进程）
+#[cfg(windows)]
+fn detect_windows_parent_host() -> (Option<String>, Option<u32>) {
+    use std::collections::HashMap;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return (None, None);
+    };
+
+    let mut table: HashMap<u32, (u32, String)> = HashMap::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+
+    unsafe {
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+                table.insert(entry.th32ProcessID, (entry.th32ParentProcessID, name));
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+
+    const GUI_HOSTS: &[&str] = &[
+        "cursor.exe",
+        "windsurf.exe",
+        "antigravity.exe",
+        "code.exe",
+        "code - insiders.exe",
+        "codex.exe",
+        "chatgpt.exe",
+        "opencode.exe",
+        "windowsterminal.exe",
+        "wezterm-gui.exe",
+        "alacritty.exe",
+        "warp.exe",
+        "kitty.exe",
+        "mintty.exe",
+    ];
+    const SHELL_FALLBACKS: &[&str] = &["pwsh.exe", "powershell.exe", "cmd.exe"];
+
+    let mut cur = std::process::id();
+    let mut fallback: Option<(String, u32)> = None;
+    for _ in 0..14 {
+        let Some(&(ppid, _)) = table.get(&cur) else {
+            break;
+        };
+        if ppid == 0 || ppid == cur {
+            break;
+        }
+        if let Some((_, ref pname)) = table.get(&ppid) {
+            if GUI_HOSTS.contains(&pname.as_str()) {
+                return (Some(pname.clone()), Some(ppid));
+            }
+            if fallback.is_none() && SHELL_FALLBACKS.contains(&pname.as_str()) {
+                fallback = Some((pname.clone(), ppid));
+            }
+        }
+        cur = ppid;
+    }
+
+    match fallback {
+        Some((name, pid)) => (Some(name), Some(pid)),
+        None => (None, None),
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_windows_parent_host() -> (Option<String>, Option<u32>) {
+    (None, None)
 }
 
 /// 采集当前 Hook 所属终端的 TTY 设备路径（如 `/dev/ttys004`），供 macOS Terminal.app / iTerm2 精准定位到具体标签页！
@@ -326,6 +471,42 @@ fn detect_controlling_tty() -> Option<String> {
     None
 }
 
+#[cfg(windows)]
+fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String> {
+    let cid = conversation_id.trim();
+    if cid.is_empty()
+        || !cid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let home = dirs::home_dir()?;
+    let db_path = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("conversation_summaries.db");
+    if !db_path.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let mut stmt = conn
+        .prepare("SELECT title FROM conversation_summaries WHERE conversation_id = ?1 LIMIT 1")
+        .ok()?;
+    let title: String = stmt.query_row([cid], |row| row.get(0)).ok()?;
+    let trimmed = title.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+#[cfg(not(windows))]
 fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String> {
     let cid = conversation_id.trim();
     if cid.is_empty()

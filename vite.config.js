@@ -9,7 +9,7 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
-    target: ['es2021', 'safari15'],
+    target: ['es2021', 'chrome105', 'safari15'],
     rollupOptions: {
       input: {
         pet: resolve(__dirname, 'index.html'),

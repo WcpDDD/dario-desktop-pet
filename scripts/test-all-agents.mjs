@@ -18,12 +18,13 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
+const exeName = process.platform === 'win32' ? 'dario-hook.exe' : 'dario-hook';
 const hookBinCandidates = [
-  path.join(root, 'src-tauri/target/release/dario-hook'),
-  path.join(root, 'src-tauri/target/debug/dario-hook'),
+  path.join(root, 'src-tauri/target/release', exeName),
+  path.join(root, 'src-tauri/target/debug', exeName),
 ];
 const hookBin = hookBinCandidates.find((p) => existsSync(p));
-assert.ok(hookBin, '未找到已编译的 dario-hook 二进制，请先执行 cargo build --bins');
+assert.ok(hookBin, `未找到已编译的 ${exeName} 二进制，请先执行 cargo build --bins`);
 
 const received = [];
 const server = http.createServer((req, res) => {
@@ -56,6 +57,7 @@ function runHook(args, { stdin = '', env = {}, targetPort = port } = {}) {
       'TMUX_PANE',
       'KITTY_WINDOW_ID',
       'WEZTERM_PANE',
+      'WT_SESSION',
       'SSH_TTY',
       'GPG_TTY',
     ]) {
@@ -293,6 +295,29 @@ const scenarios = [
       assert.equal(ev.agent, 'opencode');
       assert.equal(ev.sessionId, 'oc-101');
       assert.equal(ev.title, '重构命令解析');
+    },
+  },
+  {
+    name: 'Claude Code inside Windows Terminal (WT_SESSION fingerprint)',
+    start: () =>
+      runHook(['--agent', 'claude-code', '--event', 'start'], {
+        stdin: JSON.stringify({
+          session_id: 'cc-wt-win-01',
+          cwd: 'C:\\Users\\dev\\win-project',
+          prompt: '验证 Windows Terminal 标签页聚焦',
+        }),
+        env: { WT_SESSION: 'f4b8c320-1122-4455-99aa-wt001' },
+      }),
+    end: () =>
+      runHook(['--agent', 'claude-code', '--event', 'end'], {
+        stdin: JSON.stringify({ session_id: 'cc-wt-win-01', cwd: 'C:\\Users\\dev\\win-project' }),
+        env: { WT_SESSION: 'f4b8c320-1122-4455-99aa-wt001' },
+      }),
+    assertStart: (ev) => {
+      assert.equal(ev.agent, 'claude-code');
+      assert.equal(ev.sessionId, 'cc-wt-win-01');
+      assert.equal(ev.focusTarget.appName, 'Windows Terminal');
+      assert.equal(ev.focusTarget.wtSession, 'f4b8c320-1122-4455-99aa-wt001');
     },
   },
 ];

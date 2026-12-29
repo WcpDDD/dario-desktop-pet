@@ -1,7 +1,7 @@
 [package]
 name = "dario-desktop-pet"
-version = "0.3.0"
-description = "Dario Live2D macOS Desktop Pet with pluggable AI Agent Hooks"
+version = "0.4.0"
+description = "Dario Live2D Desktop Pet (macOS & Windows) with pluggable AI Agent Hooks"
 edition = "2021"
 
 [lib]
@@ -35,6 +35,22 @@ uuid = { version = "1", features = ["v4"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSApplication", "NSResponder", "NSCursor"] }
 tauri-nspanel = "2.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3"

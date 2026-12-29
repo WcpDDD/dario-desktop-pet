@@ -118,6 +118,23 @@ fn build_hook_cmd(hook_bin: &Path, agent_id: &str, event: &str, json_ack: bool) 
     }
 }
 
+fn to_file_uri(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy().replace('\\', "/");
+        if raw.starts_with('/') {
+            format!("file://{}", raw)
+        } else {
+            format!("file:///{}", raw)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        format!("file://{}", path.to_string_lossy())
+    }
+}
+
+#[cfg(not(windows))]
 fn has_app_installed(app_names: &[&str]) -> bool {
     for name in app_names {
         if Path::new("/Applications").join(name).exists() {
@@ -125,6 +142,57 @@ fn has_app_installed(app_names: &[&str]) -> bool {
         }
         if resolve_home_dir().join("Applications").join(name).exists() {
             return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn has_app_installed(app_names: &[&str]) -> bool {
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let program_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+
+    for raw in app_names {
+        let stem = raw
+            .strip_suffix(".app")
+            .or_else(|| raw.strip_suffix(".exe"))
+            .unwrap_or(raw);
+        let low = stem.to_lowercase();
+        let exe_candidates: Vec<(&str, &str)> = match low.as_str() {
+            "antigravity" => vec![("Antigravity", "Antigravity.exe")],
+            "cursor" => vec![("cursor", "Cursor.exe"), ("Cursor", "Cursor.exe")],
+            "windsurf" => vec![("Windsurf", "Windsurf.exe"), ("windsurf", "Windsurf.exe")],
+            "codex" => vec![("Codex", "Codex.exe")],
+            "chatgpt" => vec![("ChatGPT", "ChatGPT.exe")],
+            "opencode" => vec![("OpenCode", "OpenCode.exe")],
+            _ => vec![],
+        };
+
+        if let Some(ref lad) = local_app_data {
+            for (dir_name, exe_name) in &exe_candidates {
+                if lad.join("Programs").join(dir_name).join(exe_name).exists()
+                    || lad.join(dir_name).join(exe_name).exists()
+                    || lad.join("Microsoft").join("WindowsApps").join(exe_name).exists()
+                {
+                    return true;
+                }
+            }
+            if lad.join("Programs").join(stem).join(format!("{}.exe", stem)).exists() {
+                return true;
+            }
+        }
+        for root_opt in [&program_files, &program_files_x86] {
+            if let Some(ref root) = root_opt {
+                for (dir_name, exe_name) in &exe_candidates {
+                    if root.join(dir_name).join(exe_name).exists() {
+                        return true;
+                    }
+                }
+                if root.join(stem).join(format!("{}.exe", stem)).exists() {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -578,6 +646,16 @@ impl AgentPlugin for OpenCodePlugin {
     fn name(&self) -> &str { "OpenCode" }
     fn description(&self) -> &str { "以独立插件文件接入 session.status 与 session.idle，零改动原配置" }
     fn config_path(&self) -> PathBuf {
+        if std::env::var_os("DARIO_HOME_OVERRIDE").is_none() {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                if !xdg.trim().is_empty() {
+                    return PathBuf::from(xdg)
+                        .join("opencode")
+                        .join("plugins")
+                        .join("dario-pet-hook.js");
+                }
+            }
+        }
         resolve_home_dir()
             .join(".config")
             .join("opencode")
@@ -609,7 +687,7 @@ function notify(event, sessionId, cwd, title) {{
     if (sessionId) args.push("--session", String(sessionId));
     if (cwd) args.push("--cwd", String(cwd));
     if (title) args.push("--title", String(title));
-    const child = spawn(HOOK_BIN, args, {{ stdio: "ignore", detached: true }});
+    const child = spawn(HOOK_BIN, args, {{ stdio: "ignore", detached: true, windowsHide: true }});
     child.unref();
   }} catch {{}}
 }}
@@ -716,20 +794,46 @@ impl AgentPlugin for DshPlugin {
         if resolve_home_dir().join(".dsh").exists() || which_exists("dsh") {
             return true;
         }
-        // macOS nvm/homebrew 常见路径兜底检测（GUI 启动时 PATH 可能不含 nvm）
-        for p in [
-            "/opt/homebrew/bin/dsh",
-            "/usr/local/bin/dsh",
-        ] {
-            if Path::new(p).exists() {
-                return true;
+        #[cfg(not(windows))]
+        {
+            // macOS nvm/homebrew 常见路径兜底检测（GUI 启动时 PATH 可能不含 nvm）
+            for p in ["/opt/homebrew/bin/dsh", "/usr/local/bin/dsh"] {
+                if Path::new(p).exists() {
+                    return true;
+                }
+            }
+            let nvm_dir = resolve_home_dir().join(".nvm/versions/node");
+            if let Ok(entries) = fs::read_dir(nvm_dir) {
+                for e in entries.flatten() {
+                    if e.path().join("bin/dsh").exists() {
+                        return true;
+                    }
+                }
             }
         }
-        let nvm_dir = resolve_home_dir().join(".nvm/versions/node");
-        if let Ok(entries) = fs::read_dir(nvm_dir) {
-            for e in entries.flatten() {
-                if e.path().join("bin/dsh").exists() {
+        #[cfg(windows)]
+        {
+            if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+                if appdata.join("npm").join("dsh.cmd").exists()
+                    || appdata.join("npm").join("dsh.exe").exists()
+                {
                     return true;
+                }
+            }
+            if let Some(lad) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+                if lad.join("pnpm").join("dsh.cmd").exists()
+                    || lad.join("pnpm").join("dsh.exe").exists()
+                {
+                    return true;
+                }
+            }
+            if let Some(nvm) = std::env::var_os("NVM_HOME").map(PathBuf::from) {
+                if let Ok(entries) = fs::read_dir(nvm) {
+                    for e in entries.flatten() {
+                        if e.path().join("dsh.cmd").exists() {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -889,7 +993,7 @@ export function apply(ctx) {
 
         let existing = fs::read_to_string(&patch_path).unwrap_or_default();
         let cleaned = Self::strip_marked_block(&existing);
-        let file_url = format!("file://{}", script_path.to_string_lossy());
+        let file_url = to_file_uri(&script_path);
         let block = format!(
             "{}\n- insert:\n    - id: dario-pet-hook\n      name: '{}'\n{}",
             DSH_BEGIN_MARK, file_url, DSH_END_MARK
@@ -996,12 +1100,45 @@ impl AgentPlugin for DynamicCustomPlugin {
     }
 }
 
+#[cfg(not(windows))]
 fn which_exists(cmd: &str) -> bool {
     std::process::Command::new("/usr/bin/which")
         .arg(cmd)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn which_exists(cmd: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let exts_raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+    let exts: Vec<String> = exts_raw
+        .split(';')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_ext = Path::new(cmd).extension().is_some();
+
+    for dir in std::env::split_paths(&path_var) {
+        if has_ext {
+            if dir.join(cmd).is_file() {
+                return true;
+            }
+        } else {
+            if dir.join(cmd).is_file() {
+                return true;
+            }
+            for ext in &exts {
+                if dir.join(format!("{}{}", cmd, ext)).is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// 插件注册表：自动聚合 6 大内置主流 Agent + ~/.dario-pet/plugins/*.json 用户自定义插件
@@ -1130,8 +1267,8 @@ impl PluginRegistry {
                 bin
             ),
             "dsh" => format!(
-                "# 写入 ~/.dsh/cordis.patch.yml（全局覆盖 dsh web / headless）\n- insert:\n    - id: dario-pet-hook\n      name: 'file://{}'",
-                DshPlugin::script_path().display()
+                "# 写入 ~/.dsh/cordis.patch.yml（全局覆盖 dsh web / headless）\n- insert:\n    - id: dario-pet-hook\n      name: '{}'",
+                to_file_uri(&DshPlugin::script_path())
             ),
             other => format!(
                 "# 通用手动接入：\n{} --agent {} --event start --session <id> --title \"任务标题\"\n{} --agent {} --event end --session <id>",
@@ -1259,5 +1396,13 @@ mod tests {
         assert!(!codex_final.contains("dario-hook"));
 
         std::env::remove_var("DARIO_HOME_OVERRIDE");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_plugin_helpers_work() {
+        assert!(which_exists("cmd"));
+        let uri = to_file_uri(Path::new(r"C:\Users\demo\.dario-pet\hooks\dsh-dario-hook.mjs"));
+        assert_eq!(uri, "file:///C:/Users/demo/.dario-pet/hooks/dsh-dario-hook.mjs");
     }
 }

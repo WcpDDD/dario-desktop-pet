@@ -36,7 +36,8 @@ export class DarioPetRenderer {
     this.onClickCompletedTask = onClickCompletedTask;
     this.onCursorChange = onCursorChange;
     this.hooks = hooks;
-    this.hotkeyLabel = '⌘⇧J';
+    const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+    this.hotkeyLabel = isMac ? '⌘⇧J' : 'Ctrl+Shift+J';
     this.time = 0;
 
     this.container = new PIXI.Container();
@@ -171,7 +172,8 @@ export class DarioPetRenderer {
   }
 
   setHotkeyLabel(label) {
-    const next = label || '⌘⇧J';
+    const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+    const next = label || (isMac ? '⌘⇧J' : 'Ctrl+Shift+J');
     if (this.hotkeyLabel === next) return;
     this.hotkeyLabel = next;
     // 快捷键变化时刷新队首胶囊与提示贴图
@@ -189,7 +191,7 @@ export class DarioPetRenderer {
     const text = `点击胶囊或按 ${this.hotkeyLabel} 直达会话`;
     if (this.hintTexCache.has(text)) return this.hintTexCache.get(text);
     const dpr = 2;
-    const font = '600 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    const font = '600 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
     const c = document.createElement('canvas');
     const ctx = c.getContext('2d');
     ctx.font = font;
@@ -317,7 +319,7 @@ export class DarioPetRenderer {
 
     const dpr = 2;
     const isDone = mode === 'completed';
-    const font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif';
+    const font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
     const kbdFont = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
     const maxTextW = isHead && isDone ? 116 : 148;
 
@@ -465,7 +467,7 @@ export class DarioPetRenderer {
     ctx.ellipse(cx - 4, cy - 4.5, 3.8, 2.1, -0.5, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.font = '800 9.5px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.font = '800 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';

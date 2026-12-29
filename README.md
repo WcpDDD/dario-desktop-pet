@@ -1,9 +1,9 @@
 # DarioPet（达里奥桌宠）
 
-> 一款基于 **Tauri v2 + Live2D + Rust** 的 macOS AI Agent 桌面宠物：统一监听本机所有主流 AI Coding Agent 的任务开始与完成，用“吞进西瓜肚 → Claude Logo 吐出胶囊 → 全局快捷键秒切回会话”的可视化动效管理多任务并发。
+> 一款基于 **Tauri v2 + Live2D + Rust** 的 **macOS & Windows** AI Agent 桌面宠物：统一监听本机所有主流 AI Coding Agent 的任务开始与完成，用“吞进西瓜肚 → Claude Logo 吐出胶囊 → 全局快捷键秒切回会话”的可视化动效管理多任务并发。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
-[![Platform: macOS](https://img.shields.io/badge/Platform-macOS%20Apple%20Silicon-black.svg)](#安装与使用)
+[![Platform: macOS & Windows](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20x64-0078D6.svg)](#安装与使用)
 [![Built with Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://v2.tauri.app/)
 
 <p align="center">
@@ -23,10 +23,10 @@
 - **🐟 DeepSeek Harness (`dsh`) 专属大肥鱼女仆强塞联动（v0.3.0 新增）**：原生 Cordis 插件一键挂载 `~/.dsh/cordis.patch.yml`，DSH 发起任务时召唤经典 2D **大肥鱼女仆**双膝跪滑进场硬塞（支持**塞嘴 4 帧**与全新**低身塞屁股 4 帧**两套精灵，若刚好顶爆过载阈值还会直接跪在旁边面无表情围观达里奥炸肛）；任务完成后按 `⌘⇧J` 直接通过 JXA 原地切回浏览器已有 `127.0.0.1:3080` 标签页，不重复弹新窗口。
 - **🍑 4 档任务进出模式 & 🩹 掀创可贴彩蛋（v0.3.0 新增）**：支持在达里奥脚下悬停操作条、菜单栏托盘与控制中心一键切换 **`🟠 正常（嘴进→屁股出）`** / **`🍑 倒车（屁股进→嘴巴反胃吐出）`** / **`🔁 单口吞吐（屁股进→屁股出）`** / **`🎲 混沌随机`**；炸肛贴着十字创可贴期间若再从屁股硬塞任务，会直接把创可贴掀开半边硬挤进去再「啪」弹回贴好。
 
-### 2. macOS 原生全屏级桌宠体验
-- 基于 `tauri-nspanel`（`NSPanel` + `NonactivatingPanel` + `FullScreenAuxiliary`），支持**跨所有桌面空间与全屏应用置顶悬浮**，且不抢占当前 IDE 焦点。
-- **30Hz CoreGraphics 智能穿透**：空白区域 100% 鼠标穿透，人物与胶囊精准响应拖拽、点击、滚轮无极缩放（`50% ~ 145%`）及全屏实时鼠标注视。
-- **常驻状态栏托盘 & 脚下悬停操作条**：支持一键开关各 Agent Hook、触发骚话气泡、模拟演示与随时退出。
+### 2. macOS & Windows 双平台原生桌宠体验
+- **macOS 原生全屏级悬浮**：基于 `tauri-nspanel`（`NSPanel` + `NonactivatingPanel` + `FullScreenAuxiliary`），支持跨所有桌面空间与全屏应用置顶悬浮，30Hz CoreGraphics 智能穿透且不抢占当前 IDE 焦点。
+- **Windows 原生窗口级适配（v0.4.0 新增）**：基于独立隔离的 Win32 适配层（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | HWND_TOPMOST`），实现透明置顶不抢焦点、30Hz `GetCursorPos` + 混合 DPI 智能鼠标穿透与实时注视、自动避让任务栏定位、托盘动态数字角标、`dario-hook.exe` 零阻塞上报，以及 Windows UI Automation (`IUIAutomation`) 原地切回浏览器 DSH 标签页与 Windows Terminal 标签页。
+- **常驻状态栏/系统托盘 & 脚下悬停操作条**：支持一键开关各 Agent Hook、触发骚话气泡、模拟演示与随时退出。
 
 ### 3. 插件化接入 8 大主流 Agent + 自定义扩展
 所有内置插件均采用**无损合并 + `.dario.bak` 自动备份**，且原生 Rust Hook 上报二进制 `dario-hook` 冷启动 `< 5ms`、离线静默降级 `exit 0`，绝不阻塞任何 Agent。
@@ -43,19 +43,22 @@
 | **OpenCode** | `~/.config/opencode/plugins/dario-pet.js` | 桌面版 `opencode://session/<id>`；TUI 走终端精准路由 | Desktop 会话级 / TUI 标签页级 |
 
 #### CLI Agent 终端宿主精准聚焦支持
-- **tmux**：支持自定义 socket `-S` 切回精确 Window/Pane，并反查外层终端 `client_tty` 同步激活宿主标签页。
-- **iTerm2**：`ITERM_SESSION_ID` 优先、TTY 兜底，精准选中 Tab 与 Split Pane。
-- **macOS Terminal.app**：基于控制终端 TTY 设备路径精准选中对应 Tab（免辅助功能权限）。
-- **Ghostty**：原生 AppleScript 字典按 `working directory` 定位对应 Tab。
-- **Kitty / WezTerm**：原生 CLI `focus-window` / `activate-pane`。
-- **Cursor / Windsurf / VS Code 内置终端**：通过 macOS 原生 `$__CFBundleIdentifier` 精准识别真实宿主 IDE，避免误跳 VS Code。
+- **macOS**：`tmux`（自定义 socket + 外层 `client_tty`）、`iTerm2`、`Terminal.app`、`Ghostty`、`Kitty`、`WezTerm`，以及通过 `$__CFBundleIdentifier` 精准识别 Cursor / Windsurf / VS Code 内置终端。
+- **Windows（v0.4.0 新增）**：`Windows Terminal`（`WT_SESSION` + UIA 标签页匹配）、`WezTerm`（原生 `activate-pane`）、`WSL / MSYS2 tmux`，以及通过 `CreateToolhelp32Snapshot` 父进程树精准区分 Cursor / Windsurf / VS Code / Antigravity / PowerShell / Git Bash。
 
 ---
 
 ## 安装与使用
 
-### 方式一：直接下载 DMG（推荐）
-1. 前往 [Releases](https://github.com/WcpDDD/dario-desktop-pet/releases) 下载最新 `DarioPet_0.3.0_aarch64.dmg`。
+### 方式一：直接下载安装包（推荐）
+
+#### Windows (x64)
+1. 前往 [Releases](https://github.com/WcpDDD/dario-desktop-pet/releases) 下载最新 `DarioPet_0.4.0_x64-setup.exe`（NSIS，推荐）或 `DarioPet_0.4.0_x64_en-US.msi`（MSI）并运行安装。
+2. 启动后桌宠默认出现在主屏右下角（自动避让任务栏），内置的 `dario-hook.exe` 会自动部署至 `%USERPROFILE%\.dario-pet\bin\dario-hook.exe`。
+3. 右键系统托盘图标或点击达里奥脚下 `🔌 Hook/控制`，点击 **一键安装已检测到的 Agent Hook** 即可开始使用；默认弹出快捷键为 **`Ctrl+Shift+J`**（如与浏览器 DevTools 冲突，可在控制中心一键切换为 `Ctrl+Alt+J` 或 `Alt+Space`）。
+
+#### macOS (Apple Silicon)
+1. 前往 [Releases](https://github.com/WcpDDD/dario-desktop-pet/releases) 下载对应版本 `DarioPet_*.dmg`。
 2. 双击挂载后将 `DarioPet.app` 拖入 `/Applications` 并启动。
 3. 首次启动因本地 ad-hoc 签名若遇系统拦截，请在「系统设置 → 隐私与安全性」点击 **仍要打开**，或执行：
    ```bash
@@ -71,7 +74,7 @@
 
 ### 方式二：从源码构建
 
-前置依赖：macOS (Apple Silicon)、Node.js >= 20、Rust toolchain (`cargo`)。
+前置依赖：Node.js >= 20、Rust toolchain (`cargo`)；Windows 需安装 Visual Studio C++ Build Tools (MSVC) 与 WebView2 Runtime。
 
 ```bash
 git clone https://github.com/WcpDDD/dario-desktop-pet.git
@@ -81,12 +84,15 @@ npm install
 # 开发模式运行
 npm run tauri:dev
 
-# 运行 Rust 单元测试 + 全 7 大 Agent 协议集成测试
+# 运行 Rust 单元测试 + 全 Agent 协议集成测试
 (cd src-tauri && cargo test && cargo build --release --bin dario-hook)
 npm run test:hooks
 
-# 一键编译并打包 DMG 安装镜像
+# macOS 一键编译并打包 DMG 安装镜像
 npm run package:dmg
+
+# Windows 一键编译并打包 NSIS (.exe) 与 MSI (.msi) 安装程序
+npm run package:win
 ```
 
 ---

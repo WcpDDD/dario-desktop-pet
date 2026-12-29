@@ -1,19 +1,24 @@
 pub mod focus;
+#[cfg(target_os = "windows")]
+pub mod focus_windows;
 pub mod models;
+#[cfg(target_os = "windows")]
+pub mod platform_win;
 pub mod plugins;
 pub mod queue;
 pub mod server;
 pub mod skins;
 
 use models::{
-    dario_data_dir, dario_hook_bin_path, resolve_home_dir, AgentPluginStatus, AppSettings,
-    FocusTarget, HitRect, HookEventKind, HookPayload, PetEventEnvelope, QueueSnapshot,
+    dario_data_dir, dario_hook_bin_path, hook_binary_filename, resolve_home_dir, AgentPluginStatus,
+    AppSettings, FocusTarget, HitRect, HookEventKind, HookPayload, PetEventEnvelope, QueueSnapshot,
 };
 use plugins::{CustomPluginManifest, PluginRegistry};
 use queue::{QueueAction, QueueManager};
 use server::ServerCallbacks;
 use skins::SkinDescriptor;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -181,43 +186,59 @@ fn save_settings(settings: &AppSettings) {
     }
 }
 
-/// 将编译好的原生 `dario-hook` 二进制同步到 `~/.dario-pet/bin/dario-hook`，
-/// 确保所有 GUI IDE（Cursor / Windsurf）和终端都能通过稳定绝对路径调用，不依赖 $PATH！
+/// 将编译好的原生 `dario-hook`（Windows 为 `dario-hook.exe`）二进制同步到 `~/.dario-pet/bin/`，
+/// 确保所有 GUI IDE（Cursor / Windsurf / Antigravity）和终端都能通过稳定绝对路径调用，不依赖 PATH！
 pub fn ensure_hook_binary_installed() -> PathBuf {
     let target = dario_hook_bin_path();
+    let bin_name = hook_binary_filename();
     if let Some(parent) = target.parent() {
         let _ = fs::create_dir_all(parent);
     }
 
-    // 尝试从当前可执行文件同级目录找到 `dario-hook`
+    // 尝试从当前可执行文件同级目录或安装包资源目录找到 `dario-hook` / `dario-hook.exe`
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("dario-hook"));
+            candidates.push(dir.join(bin_name));
+            // Windows Tauri NSIS/MSI bundle resources 可能位于同级 resources/ 或根目录
+            candidates.push(dir.join("resources").join(bin_name));
             // macOS .app bundle 内也可能在 Resources/
-            candidates.push(dir.join("../Resources/dario-hook"));
+            candidates.push(dir.join("../Resources").join(bin_name));
         }
     }
-    // 开发模式 cargo target 目录兜底
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/dario-hook"));
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/release/dario-hook"));
+    // 开发模式 cargo target 目录兜底（优先 release，其次 debug）
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("release")
+            .join(bin_name),
+    );
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("debug")
+            .join(bin_name),
+    );
 
     for src in candidates {
         if src.exists() && src.is_file() {
             if fs::copy(&src, &target).is_ok() {
+                #[cfg(unix)]
                 let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
                 break;
             }
         }
     }
 
-    // 顺手在 ~/.local/bin/dario-hook 建一个软链方便命令行直接调用
-    let local_bin = resolve_home_dir().join(".local").join("bin");
-    if target.exists() && fs::create_dir_all(&local_bin).is_ok() {
-        let link = local_bin.join("dario-hook");
-        let _ = fs::remove_file(&link);
-        #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink(&target, &link);
+    // Unix 顺手在 ~/.local/bin/dario-hook 建一个软链方便命令行直接调用
+    #[cfg(unix)]
+    {
+        let local_bin = resolve_home_dir().join(".local").join("bin");
+        if target.exists() && fs::create_dir_all(&local_bin).is_ok() {
+            let link = local_bin.join(bin_name);
+            let _ = fs::remove_file(&link);
+            let _ = std::os::unix::fs::symlink(&target, &link);
+        }
     }
 
     target
@@ -227,17 +248,38 @@ fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let r = snapshot.running.len();
         let c = snapshot.completed.len();
-        // 空闲时只显示紧凑圆头像（避免被 MacBook 刘海挤掉）；有任务时紧凑显示数字
-        let title = if r == 0 && c == 0 {
-            String::new()
-        } else if r >= 5 {
-            format!("🍉{}·{}", r, c)
-        } else if c > 0 {
-            format!("{}·✓{}", r, c)
-        } else {
-            format!("{}", r)
-        };
-        let _ = tray.set_title(Some(title));
+
+        #[cfg(target_os = "macos")]
+        {
+            // 空闲时只显示紧凑圆头像（避免被 MacBook 刘海挤掉）；有任务时紧凑显示数字
+            let title = if r == 0 && c == 0 {
+                String::new()
+            } else if r >= 5 {
+                format!("🍉{}·{}", r, c)
+            } else if c > 0 {
+                format!("{}·✓{}", r, c)
+            } else {
+                format!("{}", r)
+            };
+            let _ = tray.set_title(Some(title));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            // Windows 任务栏托盘不支持 set_title 文字，改用 tooltip + 动态数字角标图标
+            let tip = if r == 0 && c == 0 {
+                "达里奥桌宠 · 空闲待命（点击管理 Hook / 退出）".to_string()
+            } else {
+                format!("达里奥桌宠 · 运行中 {} · 已完成 {}（按快捷键跳转）", r, c)
+            };
+            let _ = tray.set_tooltip(Some(tip));
+            if let Ok(base_img) = Image::from_bytes(include_bytes!("../icons/tray-icon.png")) {
+                let w = base_img.width();
+                let h = base_img.height();
+                let badged = platform_win::render_tray_badge_icon(base_img.rgba(), w, h, r, c);
+                let _ = tray.set_icon(Some(Image::new_owned(badged, w, h)));
+            }
+        }
     }
 }
 
@@ -284,8 +326,18 @@ fn current_macos_cursor_pos() -> Option<(f64, f64)> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn current_macos_cursor_pos() -> Option<(f64, f64)> {
+#[cfg(target_os = "windows")]
+fn current_cursor_pos() -> Option<(f64, f64)> {
+    platform_win::current_cursor_pos()
+}
+
+#[cfg(target_os = "macos")]
+fn current_cursor_pos() -> Option<(f64, f64)> {
+    current_macos_cursor_pos()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn current_cursor_pos() -> Option<(f64, f64)> {
     None
 }
 
@@ -296,13 +348,21 @@ fn spawn_click_through_watcher(app: AppHandle, core: Arc<AppCore>) {
         let mut last_mouse: Option<(f64, f64)> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_millis(33));
-            let Some((mx, my)) = current_macos_cursor_pos() else {
+            let Some((mx, my)) = current_cursor_pos() else {
                 continue;
             };
-            // 纯内存读取已缓存的窗口坐标与缩放因子，彻底避免 30Hz 同步阻塞 macOS AppKit 主线程！
-            let (wx, wy, _scale) = *core.pet_bounds.lock().unwrap();
-            let lx = mx - wx;
-            let ly = my - wy;
+            // 纯内存读取已缓存的窗口坐标与缩放因子，彻底避免 30Hz 同步阻塞主线程！
+            let (wx, wy, scale) = *core.pet_bounds.lock().unwrap();
+            #[cfg(target_os = "windows")]
+            let (lx, ly) = {
+                let s = if scale > 0.1 { scale } else { 1.0 };
+                ((mx - wx) / s, (my - wy) / s)
+            };
+            #[cfg(not(target_os = "windows"))]
+            let (lx, ly) = {
+                let _ = scale;
+                (mx - wx, my - wy)
+            };
 
             // 全局实时注视鼠标：仅当光标确实移动时才推送事件，零多余 IPC 压力
             let moved = match last_mouse {
@@ -436,6 +496,9 @@ fn set_active_skin(
 #[tauri::command]
 fn open_skins_dir() -> Result<String, String> {
     let dir = skins::ensure_skins_dir_with_readme();
+    #[cfg(target_os = "windows")]
+    platform_win::open_dir_in_explorer(&dir);
+    #[cfg(not(target_os = "windows"))]
     let _ = std::process::Command::new("open").arg(&dir).spawn();
     Ok(dir.to_string_lossy().to_string())
 }
@@ -550,6 +613,21 @@ fn list_agent_plugins() -> Vec<AgentPluginStatus> {
     PluginRegistry::load().list_statuses()
 }
 
+fn format_tray_hotkey(hotkey: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        hotkey
+            .replace("CommandOrControl", "⌘")
+            .replace("Shift", "⇧")
+            .replace("Alt", "⌥")
+            .replace('+', "")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        hotkey.replace("CommandOrControl", "Ctrl")
+    }
+}
+
 fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri::Wry>> {
     let settings = core.settings.lock().unwrap().clone();
     let plugins = PluginRegistry::load().list_statuses();
@@ -557,7 +635,7 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
     let item_pop = MenuItem::with_id(
         app,
         "pop",
-        format!("⚡ 弹出下一个已完成会话 ({})", settings.hotkey.replace("CommandOrControl", "⌘").replace("Shift", "⇧").replace("Alt", "⌥").replace('+', "")),
+        format!("⚡ 弹出下一个已完成会话 ({})", format_tray_hotkey(&settings.hotkey)),
         true,
         None::<&str>,
     )?;
@@ -735,19 +813,44 @@ fn refresh_tray_menu(app: &AppHandle, core: &AppCore) {
 fn position_pet_bottom_right(win: &tauri::WebviewWindow, core: &AppCore) {
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor();
-        let pos = monitor.position();
-        let size = monitor.size();
-        let mx = pos.x as f64 / scale;
-        let my = pos.y as f64 / scale;
-        let screen_w = size.width as f64 / scale;
-        let screen_h = size.height as f64 / scale;
-        let x = (mx + screen_w - 555.0).max(mx + 12.0);
-        let y = (my + screen_h - 445.0).max(my + 40.0);
-        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
-        *core.pet_bounds.lock().unwrap() = (x, y, scale);
+        #[cfg(target_os = "windows")]
+        {
+            // Windows 优先使用 work_area() 自动避让底部任务栏，并缓存物理坐标以精准匹配 GetCursorPos()
+            let wa = monitor.work_area();
+            let wx_log = wa.position.x as f64 / scale;
+            let wy_log = wa.position.y as f64 / scale;
+            let ww_log = wa.size.width as f64 / scale;
+            let wh_log = wa.size.height as f64 / scale;
+            let x_log = (wx_log + ww_log - 555.0).max(wx_log + 12.0);
+            let y_log = (wy_log + wh_log - 432.0).max(wy_log + 12.0);
+            let _ = win.set_position(tauri::LogicalPosition::new(x_log, y_log));
+            if let Ok(outer) = win.outer_position() {
+                *core.pet_bounds.lock().unwrap() = (outer.x as f64, outer.y as f64, scale);
+            } else {
+                *core.pet_bounds.lock().unwrap() = (x_log * scale, y_log * scale, scale);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let pos = monitor.position();
+            let size = monitor.size();
+            let mx = pos.x as f64 / scale;
+            let my = pos.y as f64 / scale;
+            let screen_w = size.width as f64 / scale;
+            let screen_h = size.height as f64 / scale;
+            let x = (mx + screen_w - 555.0).max(mx + 12.0);
+            let y = (my + screen_h - 445.0).max(my + 40.0);
+            let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+            *core.pet_bounds.lock().unwrap() = (x, y, scale);
+        }
     }
-    // 兜底强制恢复穿透状态，防止异常唤醒后误锁点击
-    let _ = win.set_ignore_cursor_events(true);
+    // 兜底强制恢复穿透状态（仅在系统支持光标穿透轮询且用户开启时生效，避免不支持平台误锁死）
+    let ct_enabled = core.settings.lock().unwrap().click_through;
+    if ct_enabled && cfg!(any(target_os = "macos", target_os = "windows")) {
+        let _ = win.set_ignore_cursor_events(true);
+    } else {
+        let _ = win.set_ignore_cursor_events(false);
+    }
 }
 
 #[tauri::command]
@@ -815,11 +918,23 @@ fn get_plugin_manual_snippet(plugin_id: String) -> Result<String, String> {
 #[tauri::command]
 fn reveal_plugin_config(plugin_id: String) -> Result<(), String> {
     let path = PluginRegistry::load().config_path_of(&plugin_id)?;
-    if path.exists() {
-        let _ = std::process::Command::new("open").args(["-R", &path.to_string_lossy()]).spawn();
-    } else if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-        let _ = std::process::Command::new("open").arg(parent).spawn();
+    #[cfg(target_os = "windows")]
+    {
+        if path.exists() {
+            platform_win::reveal_file_in_explorer(&path);
+        } else if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+            platform_win::open_dir_in_explorer(parent);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if path.exists() {
+            let _ = std::process::Command::new("open").args(["-R", &path.to_string_lossy()]).spawn();
+        } else if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+            let _ = std::process::Command::new("open").arg(parent).spawn();
+        }
     }
     Ok(())
 }
@@ -1012,7 +1127,12 @@ fn convert_and_show_macos_pet_panel(win: &tauri::WebviewWindow) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn convert_and_show_macos_pet_panel(win: &tauri::WebviewWindow) {
+    platform_win::setup_pet_window(win);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn convert_and_show_macos_pet_panel(win: &tauri::WebviewWindow) {
     let _ = win.set_always_on_top(true);
     let _ = win.show();
@@ -1069,7 +1189,12 @@ fn bring_dashboard_front(win: &tauri::WebviewWindow) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn bring_dashboard_front(win: &tauri::WebviewWindow) {
+    platform_win::bring_window_front(win);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn bring_dashboard_front(win: &tauri::WebviewWindow) {
     let _ = win.show();
     let _ = win.set_focus();
@@ -1095,6 +1220,7 @@ pub fn run() {
 
     let core_for_setup = core.clone();
 
+    #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
@@ -1162,13 +1288,27 @@ pub fn run() {
                         tauri::WindowEvent::Moved(pos) => {
                             let scale = pet_for_ev.scale_factor().unwrap_or_else(|_| core_bounds.pet_bounds.lock().unwrap().2);
                             let mut b = core_bounds.pet_bounds.lock().unwrap();
-                            b.0 = pos.x as f64 / scale;
-                            b.1 = pos.y as f64 / scale;
-                            b.2 = scale;
+                            #[cfg(target_os = "windows")]
+                            {
+                                b.0 = pos.x as f64;
+                                b.1 = pos.y as f64;
+                                b.2 = scale;
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                b.0 = pos.x as f64 / scale;
+                                b.1 = pos.y as f64 / scale;
+                                b.2 = scale;
+                            }
                         }
                         tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                             let mut b = core_bounds.pet_bounds.lock().unwrap();
                             b.2 = *scale_factor;
+                            #[cfg(target_os = "windows")]
+                            if let Ok(outer) = pet_for_ev.outer_position() {
+                                b.0 = outer.x as f64;
+                                b.1 = outer.y as f64;
+                            }
                         }
                         _ => {}
                     }
@@ -1246,6 +1386,9 @@ pub fn run() {
                     }
                     if id == "open_skins_dir" {
                         let dir = skins::ensure_skins_dir_with_readme();
+                        #[cfg(target_os = "windows")]
+                        platform_win::open_dir_in_explorer(&dir);
+                        #[cfg(not(target_os = "windows"))]
                         let _ = std::process::Command::new("open").arg(dir).spawn();
                         return;
                     }

@@ -18,8 +18,19 @@ pub fn dario_data_dir() -> PathBuf {
     resolve_home_dir().join(".dario-pet")
 }
 
+pub fn hook_binary_filename() -> &'static str {
+    #[cfg(windows)]
+    {
+        "dario-hook.exe"
+    }
+    #[cfg(not(windows))]
+    {
+        "dario-hook"
+    }
+}
+
 pub fn dario_hook_bin_path() -> PathBuf {
-    dario_data_dir().join("bin").join("dario-hook")
+    dario_data_dir().join("bin").join(hook_binary_filename())
 }
 
 pub fn dario_custom_plugins_dir() -> PathBuf {
@@ -49,6 +60,12 @@ pub struct FocusTarget {
     pub window_title: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub wt_session: Option<String>,
+    #[serde(default)]
+    pub parent_exe: Option<String>,
+    #[serde(default)]
+    pub parent_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

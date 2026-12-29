@@ -65,12 +65,18 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+
 function prettyHotkey(hk) {
-  return (hk || 'CommandOrControl+Shift+J')
-    .replace('CommandOrControl', '⌘')
-    .replace('Shift', '⇧')
-    .replace('Alt', '⌥')
-    .replace(/\+/g, '');
+  const raw = hk || 'CommandOrControl+Shift+J';
+  if (isMac) {
+    return raw
+      .replace('CommandOrControl', '⌘')
+      .replace('Shift', '⇧')
+      .replace('Alt', '⌥')
+      .replace(/\+/g, '');
+  }
+  return raw.replace('CommandOrControl', 'Ctrl');
 }
 
 async function refreshPlugins() {
@@ -111,7 +117,7 @@ async function refreshPlugins() {
             : `<button class="btn btn-sm btn-accent" data-install="${p.id}">手动安装 Hook</button>`
         }
         <button class="btn btn-sm" data-inspect="${p.id}">📋 配置 / 片段</button>
-        <button class="btn btn-sm" data-reveal="${p.id}" title="在 Finder 中打开配置文件所在位置">📂 目录</button>
+        <button class="btn btn-sm" data-reveal="${p.id}" title="${isMac ? '在 Finder 中打开配置文件所在位置' : '在资源管理器中打开配置文件所在位置'}">📂 目录</button>
         <button class="btn btn-sm" data-test="${p.id}">⚡ 测试</button>
         ${p.source === 'custom' ? `<button class="btn btn-sm btn-danger" data-del-custom="${p.id}">删插件</button>` : ''}
       </div>
@@ -504,6 +510,7 @@ document.getElementById('btn-clear-q').addEventListener('click', () => invoke('c
 
 // 设置保存
 document.querySelectorAll('[data-preset-hk]').forEach((b) => {
+  b.textContent = prettyHotkey(b.dataset.presetHk);
   b.addEventListener('click', () => {
     inpHotkey.value = b.dataset.presetHk;
   });

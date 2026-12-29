@@ -10,6 +10,7 @@ window.PIXI = PIXI;
 Live2DModel.registerTicker(PIXI.Ticker);
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
 const canvas = document.getElementById('pet-canvas');
 const miniToast = document.getElementById('mini-toast');
 const quipBubble = document.getElementById('quip-bubble');
@@ -20,11 +21,25 @@ const guideKbd = document.getElementById('guide-kbd');
 let hoverHideTimer = null;
 
 function prettyHotkey(hk) {
-  return (hk || 'CommandOrControl+Shift+J')
-    .replace('CommandOrControl', '⌘')
-    .replace('Shift', '⇧')
-    .replace('Alt', '⌥')
-    .replace(/\+/g, '');
+  const raw = hk || 'CommandOrControl+Shift+J';
+  if (isMac) {
+    return raw
+      .replace('CommandOrControl', '⌘')
+      .replace('Shift', '⇧')
+      .replace('Alt', '⌥')
+      .replace(/\+/g, '');
+  }
+  return raw.replace('CommandOrControl', 'Ctrl');
+}
+
+function syncHotkeyUI(hk) {
+  const label = prettyHotkey(hk);
+  renderer.setHotkeyLabel(label);
+  if (guideKbd) guideKbd.textContent = label;
+  const dockPopBtn = document.getElementById('dock-pop');
+  if (dockPopBtn) {
+    dockPopBtn.title = `弹出队首已完成任务并切回会话 (${label})`;
+  }
 }
 
 function showGuideCard() {
@@ -484,7 +499,8 @@ function sayQuip(category, force = false) {
   }
   lastQuipText = pick.text;
 
-  quipBubble.textContent = pick.text;
+  const text = pick.text.replaceAll('⌘⇧J', renderer.hotkeyLabel || prettyHotkey());
+  quipBubble.textContent = text;
   quipBubble.classList.add('show');
   positionQuipBubble();
   renderer.triggerQuipTalk(pick.style || 'smug');
@@ -830,7 +846,7 @@ async function init() {
         bandaidEnabled: initSettings.bandaidEnabled ?? true,
       });
       syncFlowButtonUI();
-      renderer.setHotkeyLabel(prettyHotkey(initSettings.hotkey));
+      syncHotkeyUI(initSettings.hotkey);
       applyModelTransform();
     }
 
@@ -895,7 +911,7 @@ async function init() {
           cooldownSec: s.overloadCooldownSec,
           bandaidEnabled: s.bandaidEnabled,
         });
-        renderer.setHotkeyLabel(prettyHotkey(s.hotkey));
+        syncHotkeyUI(s.hotkey);
         if (!quipsEnabled) quipBubble.classList.remove('show');
         applyModelTransform();
       }
