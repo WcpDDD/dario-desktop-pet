@@ -22,6 +22,7 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{
     image::Image,
@@ -52,6 +53,7 @@ pub struct AppCore {
     pub hit_rects: Mutex<Vec<HitRect>>,
     /// 缓存宠物窗口逻辑坐标与缩放倍率 `(x, y, scale)`，避免后台 30Hz 线程同步打主线程造成休眠/弹窗卡死！
     pub pet_bounds: Mutex<(f64, f64, f64)>,
+    pub taiko_keyboard_active: AtomicBool,
     pub app_handle: Mutex<Option<AppHandle>>,
 }
 
@@ -73,6 +75,7 @@ impl AppCore {
                 h: 290.0,
             }]),
             pet_bounds: Mutex::new((900.0, 480.0, 2.0)),
+            taiko_keyboard_active: AtomicBool::new(false),
             app_handle: Mutex::new(None),
         }
     }
@@ -391,8 +394,10 @@ fn spawn_click_through_watcher(app: AppHandle, core: Arc<AppCore>) {
                 let _ = app.emit("pet-hover-changed", inside);
             }
 
+            let taiko_on = core.taiko_keyboard_active.load(Ordering::Relaxed);
             let enabled = core.settings.lock().unwrap().click_through;
-            let should_ignore = if !enabled { false } else { !inside };
+            // 太鼓模式下保持窗口全程可交互，即使光标移出窗口用纯键盘 D/F/J/K 打歌也不切回穿透！
+            let should_ignore = if taiko_on || !enabled { false } else { !inside };
             if last_ignore != Some(should_ignore) {
                 last_ignore = Some(should_ignore);
                 let app_c = app.clone();
@@ -460,6 +465,7 @@ fn update_settings(
     }
     {
         let mut guard = core.settings.lock().unwrap();
+        next.port = guard.port;
         *guard = next.clone();
     }
     save_settings(&next);
@@ -527,7 +533,14 @@ fn save_taiko_tja(file_name: String, content: String) -> Result<String, String> 
 }
 
 #[tauri::command]
-fn set_pet_keyboard_focus(app: AppHandle, enabled: bool) {
+fn read_local_taiko_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = taiko::read_local_taiko_file(std::path::Path::new(&path))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn set_pet_keyboard_focus(app: AppHandle, core: State<'_, Arc<AppCore>>, enabled: bool) {
+    core.taiko_keyboard_active.store(enabled, Ordering::Relaxed);
     let app_c = app.clone();
     let _ = app.run_on_main_thread(move || {
         #[cfg(target_os = "macos")]
@@ -1302,11 +1315,32 @@ fn toggle_pet_visibility(app: AppHandle) {
 
 pub fn run() {
     let core = Arc::new(AppCore::new());
-    let port = core.settings.lock().unwrap().port;
+    let preferred_port = core.settings.lock().unwrap().port;
     let init_hotkey = core.settings.lock().unwrap().hotkey.clone();
     let _ = ensure_hook_binary_installed();
 
+    // 在窗口创建前先绑定本地 HTTP 端口：若默认 47821 不可用（例如 Windows 保留端口段），自动回退并写入 ~/.dario-pet/runtime-port
+    let bound_listener = match server::bind_listener_with_fallback(preferred_port) {
+        Ok((listener, actual_port)) => {
+            if actual_port != preferred_port {
+                eprintln!(
+                    "[dario-pet] port {} unavailable, automatically fell back to 127.0.0.1:{}",
+                    preferred_port, actual_port
+                );
+            }
+            core.settings.lock().unwrap().port = actual_port;
+            models::write_runtime_port(actual_port);
+            Some(listener)
+        }
+        Err(e) => {
+            eprintln!("[dario-pet] local server bind error: {}", e);
+            None
+        }
+    };
+    let listener_slot = Arc::new(Mutex::new(bound_listener));
+
     let core_for_setup = core.clone();
+    let listener_for_setup = listener_slot.clone();
 
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
@@ -1340,6 +1374,7 @@ pub fn run() {
             list_taiko_songs,
             open_taiko_dir,
             save_taiko_tja,
+            read_local_taiko_file,
             set_pet_keyboard_focus,
             trigger_overload_test,
             trigger_dsh_feed_test,
@@ -1663,15 +1698,17 @@ pub fn run() {
             // 注册系统全局快捷键
             let _ = register_shortcut_binding(&handle, &init_hotkey);
 
-            // 启动本地 Axum HTTP 事件监听服务 (127.0.0.1:47821)
-            let server_cb = Arc::new(BridgeCallbacks {
-                core: core_for_setup.clone(),
-            });
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = server::start_server(port, server_cb).await {
-                    eprintln!("[dario-pet] local server error: {}", e);
-                }
-            });
+            // 启动本地 Axum HTTP 事件监听服务（复用启动时已绑定的监听器，确保端口与前端/Hook 一致）
+            if let Some(std_listener) = listener_for_setup.lock().unwrap().take() {
+                let server_cb = Arc::new(BridgeCallbacks {
+                    core: core_for_setup.clone(),
+                });
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = server::start_server_with_listener(std_listener, server_cb).await {
+                        eprintln!("[dario-pet] local server error: {}", e);
+                    }
+                });
+            }
 
             // 启动 macOS 透明点击穿透追踪 + 僵尸 PID 清理器
             spawn_click_through_watcher(handle.clone(), core_for_setup.clone());

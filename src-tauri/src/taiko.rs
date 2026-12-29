@@ -277,13 +277,36 @@ pub fn ensure_taiko_dir_with_readme() -> PathBuf {
 
 pub fn save_taiko_tja(file_name: &str, content: &str) -> Result<PathBuf, String> {
     let clean = file_name.trim();
-    if !is_safe_segment(clean) || !clean.to_ascii_lowercase().ends_with(".tja") {
+    let has_win_illegal = clean
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'));
+    if !is_safe_segment(clean) || has_win_illegal || !clean.to_ascii_lowercase().ends_with(".tja") {
         return Err("非法 .tja 文件名".into());
     }
     let dir = ensure_taiko_dir_with_readme();
     let full = dir.join(clean);
     fs::write(&full, content).map_err(|e| format!("写入 .tja 失败: {}", e))?;
     Ok(full)
+}
+
+/// 安全读取用户通过原生拖拽导入的本地音频或 .tja 文件（解决 Tauri v2 Windows WebView2 拦截 HTML5 drop 的问题）
+pub fn read_local_taiko_file(path: &Path) -> Result<Vec<u8>, String> {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    if !path.is_file() {
+        return Err("文件不存在或不是常规文件".into());
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "无法解析文件名".to_string())?;
+    if mime_for_taiko_ext(file_name).is_none() {
+        return Err("仅支持拖入 MP3 / WAV / OGG / M4A / FLAC / TJA 文件".into());
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("读取文件信息失败: {}", e))?;
+    if meta.len() > MAX_BYTES {
+        return Err("文件体积超过 64MB 上限".into());
+    }
+    fs::read(path).map_err(|e| format!("读取音频文件失败: {}", e))
 }
 
 #[cfg(test)]
@@ -310,5 +333,12 @@ mod tests {
         assert!(songs.iter().any(|s| s.source == "audio" && s.title == "hakimi"));
         assert!(resolve_taiko_asset("../etc", "passwd").is_none());
         assert!(resolve_taiko_asset("_root", "../secret.mp3").is_none());
+
+        // 验证拖拽导入本地音频校验 + Windows 非法文件名拦截
+        assert!(read_local_taiko_file(&pack.join("song.mp3")).is_ok());
+        assert!(read_local_taiko_file(&pack.join("chart.tja")).is_ok());
+        fs::write(tmp.path().join("bad.exe"), b"MZ").unwrap();
+        assert!(read_local_taiko_file(&tmp.path().join("bad.exe")).is_err());
+        assert!(save_taiko_tja("bad:name?.tja", "").is_err());
     }
 }

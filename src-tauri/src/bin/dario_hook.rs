@@ -24,6 +24,7 @@ fn main() {
     let mut port: u16 = env::var("DARIO_PET_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
+        .or_else(read_runtime_port)
         .unwrap_or(47821);
     let mut positional_json: Option<String> = None;
 
@@ -239,6 +240,21 @@ fn main() {
 
     if json_ack {
         println!("{{}}");
+    }
+}
+
+fn read_runtime_port() -> Option<u16> {
+    let home = env::var("DARIO_HOME_OVERRIDE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::home_dir)?;
+    let raw = std::fs::read_to_string(home.join(".dario-pet").join("runtime-port")).ok()?;
+    let port: u16 = raw.trim().parse().ok()?;
+    if port > 0 {
+        Some(port)
+    } else {
+        None
     }
 }
 

@@ -14,6 +14,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HWND, POINT};
@@ -24,13 +25,17 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const STILL_ACTIVE_CODE: u32 = 259;
+
+/// 进入太鼓键盘模式前记录用户原有的前台窗口（IDE/浏览器），按 Esc 老板键退出时 0.01 秒还原焦点！
+static PREV_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -63,32 +68,64 @@ pub fn setup_pet_window(win: &tauri::WebviewWindow) {
     let _ = win.show();
 }
 
-/// 太鼓摸鱼模式开关时，在 Windows 下临时移除/恢复 WS_EX_NOACTIVATE，确保 D/F/J/K/Space/Esc 键盘直达 WebView2
+/// 太鼓摸鱼模式开关时，在 Windows 下临时移除/恢复 WS_EX_NOACTIVATE，确保 D/F/J/K/Space/Esc 键盘直达 WebView2：
+/// - 幂等防抖：若已在太鼓前台聚焦态则跳过 SetWindowPos，杜绝高频鼠标敲鼓时的 DWM 抖动；
+/// - 老板键还原：进入前记录原 IDE 前台 HWND，按 Esc 退出时自动交还焦点回 IDE！
 pub fn set_pet_keyboard_focus(win: &tauri::WebviewWindow, enabled: bool) {
-    if let Ok(raw_hwnd) = win.hwnd() {
-        let hwnd = HWND(raw_hwnd.0 as *mut _);
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let next = if enabled {
-                ex & !(WS_EX_NOACTIVATE.0 as isize)
-            } else {
-                ex | (WS_EX_NOACTIVATE.0 as isize)
-            };
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0 as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let has_noactivate = (ex & (WS_EX_NOACTIVATE.0 as isize)) != 0;
+
         if enabled {
+            let fg = GetForegroundWindow();
+            if !has_noactivate && fg == hwnd {
+                // 已经处于无 NOACTIVATE 且位于前台，无需重复触发 SetWindowPos / AttachThreadInput
+                return;
+            }
+            if !fg.0.is_null() && fg != hwnd {
+                PREV_FOREGROUND_HWND.store(fg.0 as isize, Ordering::Relaxed);
+            }
+            if has_noactivate {
+                let next = ex & !(WS_EX_NOACTIVATE.0 as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
             let _ = win.set_ignore_cursor_events(false);
             force_foreground_hwnd(hwnd);
             let _ = win.set_focus();
+        } else {
+            if !has_noactivate {
+                let next = ex | (WS_EX_NOACTIVATE.0 as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+            let prev_raw = PREV_FOREGROUND_HWND.swap(0, Ordering::Relaxed);
+            if prev_raw != 0 {
+                let prev = HWND(prev_raw as *mut _);
+                if prev != hwnd && IsWindow(prev).as_bool() {
+                    let _ = force_foreground_hwnd(prev);
+                }
+            }
         }
     }
 }

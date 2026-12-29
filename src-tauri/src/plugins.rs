@@ -856,10 +856,25 @@ impl AgentPlugin for DshPlugin {
  * 通过 ~/.dsh/cordis.patch.yml 挂载，一次配置同时覆盖 dsh web / dsh headless。
  */
 
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 export const name = 'dario-pet-hook';
 
-const HOOK_URL = process.env.DARIO_PET_HOOK_URL || 'http://127.0.0.1:47821/api/hook';
 const DEBUG_LOG = process.env.DARIO_PET_DSH_DEBUG === '1';
+
+function resolveHookUrl() {
+  if (process.env.DARIO_PET_HOOK_URL) return process.env.DARIO_PET_HOOK_URL;
+  try {
+    const raw = readFileSync(join(homedir(), '.dario-pet', 'runtime-port'), 'utf8').trim();
+    const p = Number.parseInt(raw, 10);
+    if (Number.isInteger(p) && p > 0 && p <= 65535) {
+      return `http://127.0.0.1:${p}/api/hook`;
+    }
+  } catch {}
+  return 'http://127.0.0.1:47821/api/hook';
+}
 
 function extractText(message) {
   if (!message) return '';
@@ -881,7 +896,7 @@ function trimTitle(raw, fallback = 'DSH 任务') {
 
 async function postHook(payload) {
   try {
-    await fetch(HOOK_URL, {
+    await fetch(resolveHookUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

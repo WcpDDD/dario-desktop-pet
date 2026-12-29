@@ -1006,6 +1006,28 @@ async function init() {
     await listen('pet-show-guide', () => showGuideCard());
     await listen('pet-run-tour', () => runInteractiveTutorial());
     await listen('pet-toggle-taiko', () => setTaikoMode(!taikoGame.active));
+    // Tauri v2 原生文件拖拽监听（Windows WebView2 / macOS WKWebView 会拦截 HTML5 drop，必须走原生事件！）
+    getCurrentWindow()
+      .onDragDropEvent(async (ev) => {
+        if (!taikoGame.active || ev.payload?.type !== 'drop') return;
+        const paths = ev.payload.paths || [];
+        const audioPath = paths.find((p) => /\.(mp3|wav|ogg|m4a|flac)$/i.test(p));
+        if (!audioPath) {
+          showToast('仅支持拖入 MP3 / WAV / OGG / M4A / FLAC 音频文件');
+          return;
+        }
+        try {
+          const buf = await invoke('read_local_taiko_file', { path: audioPath });
+          const name = audioPath.split(/[/\\]/).pop() || 'dropped.mp3';
+          const file = new File([buf], name);
+          await taikoGame.importLocalAudioFile(file);
+          invoke('set_pet_keyboard_focus', { enabled: true }).catch(() => {});
+          window.focus();
+        } catch (err) {
+          showToast(`拖入音频失败：${err}`);
+        }
+      })
+      .catch(() => {});
     await listen('pet-hover-changed', (ev) => {
       const hovered = !!ev.payload;
       clearTimeout(hoverHideTimer);
@@ -1229,17 +1251,21 @@ document.getElementById('taiko-import-btn')?.addEventListener('click', (e) => {
   e.stopPropagation();
   taikoFileInput?.click();
 });
-taikoFileInput?.addEventListener('change', () => {
+taikoFileInput?.addEventListener('change', async () => {
   const file = taikoFileInput.files?.[0];
-  if (file) taikoGame.importLocalAudioFile(file);
+  if (file) await taikoGame.importLocalAudioFile(file);
   taikoFileInput.value = '';
+  if (isTauri && taikoGame.active) {
+    invoke('set_pet_keyboard_focus', { enabled: true }).catch(() => {});
+    window.focus();
+  }
 });
 document.getElementById('taiko-dir-btn')?.addEventListener('click', async (e) => {
   e.stopPropagation();
   if (isTauri) {
-    await invoke('open_taiko_dir').catch(() => {});
+    const dir = await invoke('open_taiko_dir').catch(() => '~/.dario-pet/taiko');
     setTimeout(() => refreshCustomTaikoSongs(), 1200);
-    showToast('📁 已打开 ~/.dario-pet/taiko/，放进 MP3 或 .tja 曲包即可识别');
+    showToast(`📁 已打开 ${dir}，放进 MP3 或 .tja 曲包即可识别`);
   }
 });
 taikoExportBtn?.addEventListener('click', async (e) => {
@@ -1249,7 +1275,7 @@ taikoExportBtn?.addEventListener('click', async (e) => {
   if (isTauri) {
     const saved = await invoke('save_taiko_tja', { fileName: exp.fileName, content: exp.content }).catch(() => null);
     if (saved) {
-      showToast(`💾 已导出谱面到 ~/.dario-pet/taiko/${exp.fileName}`);
+      showToast(`💾 已导出谱面到 ${saved}`);
       refreshCustomTaikoSongs();
     }
   }

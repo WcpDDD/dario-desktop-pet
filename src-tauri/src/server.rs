@@ -107,6 +107,53 @@ async fn get_taiko_asset(
     }
 }
 
+const FALLBACK_PORTS: &[u16] = &[17821, 27821, 37821, 57821, 47822, 0];
+
+/// 优先绑定首选端口（默认 47821）；若端口被占用或落在 Windows Hyper-V/WinNAT 保留段（os error 10048），
+/// 自动回退至可用本地端口，确保本地 Hook 服务、皮肤与太鼓音频服务 100% 启动成功。
+pub fn bind_listener_with_fallback(preferred_port: u16) -> Result<(std::net::TcpListener, u16), String> {
+    let mut candidates = Vec::with_capacity(1 + FALLBACK_PORTS.len());
+    candidates.push(preferred_port);
+    for &p in FALLBACK_PORTS {
+        if p != preferred_port {
+            candidates.push(p);
+        }
+    }
+
+    let mut last_err = String::new();
+    for port in candidates {
+        let addr = format!("127.0.0.1:{}", port);
+        match std::net::TcpListener::bind(&addr) {
+            Ok(listener) => {
+                listener
+                    .set_nonblocking(true)
+                    .map_err(|e| format!("设置非阻塞监听失败: {}", e))?;
+                let actual_port = listener
+                    .local_addr()
+                    .map(|a| a.port())
+                    .map_err(|e| format!("读取监听端口失败: {}", e))?;
+                return Ok((listener, actual_port));
+            }
+            Err(e) => {
+                last_err = format!("无法监听 {}: {}", addr, e);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+pub async fn start_server_with_listener(
+    std_listener: std::net::TcpListener,
+    cb: Arc<dyn ServerCallbacks>,
+) -> Result<(), String> {
+    let app = build_router(cb);
+    let listener = tokio::net::TcpListener::from_std(std_listener)
+        .map_err(|e| format!("转换异步监听器失败: {}", e))?;
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| format!("HTTP 服务异常: {}", e))
+}
+
 pub async fn start_server(port: u16, cb: Arc<dyn ServerCallbacks>) -> Result<(), String> {
     let app = build_router(cb);
     let addr = format!("127.0.0.1:{}", port);
@@ -116,4 +163,20 @@ pub async fn start_server(port: u16, cb: Arc<dyn ServerCallbacks>) -> Result<(),
     axum::serve(listener, app)
         .await
         .map_err(|e| format!("HTTP 服务异常: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_listener_falls_back_when_preferred_port_is_busy() {
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+        let (listener, actual_port) = bind_listener_with_fallback(busy_port).unwrap();
+        assert_ne!(actual_port, busy_port);
+        assert!(actual_port > 0);
+        drop(listener);
+        drop(occupied);
+    }
 }

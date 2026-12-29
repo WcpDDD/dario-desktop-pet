@@ -37,6 +37,18 @@ pub fn dario_custom_plugins_dir() -> PathBuf {
     dario_data_dir().join("plugins")
 }
 
+pub fn dario_runtime_port_path() -> PathBuf {
+    dario_data_dir().join("runtime-port")
+}
+
+pub fn write_runtime_port(port: u16) {
+    let path = dario_runtime_port_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, port.to_string());
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum HookEventKind {
