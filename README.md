@@ -30,13 +30,14 @@
 - **Windows 原生窗口级适配（v0.4.0 新增）**：基于独立隔离的 Win32 适配层（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | HWND_TOPMOST`），实现透明置顶不抢焦点、30Hz `GetCursorPos` + 混合 DPI 智能鼠标穿透与实时注视、自动避让任务栏定位、托盘动态数字角标、`dario-hook.exe` 零阻塞上报，以及 Windows UI Automation (`IUIAutomation`) 原地切回浏览器 DSH 标签页与 Windows Terminal 标签页。
 - **常驻状态栏/系统托盘 & 脚下悬停操作条**：支持一键开关各 Agent Hook、触发骚话气泡、模拟演示与随时退出。
 
-### 3. 插件化接入 8 大主流 Agent + 自定义扩展
+### 3. 插件化接入 9 大主流 Agent + 自定义扩展
 所有内置插件均采用**无损合并 + `.dario.bak` 自动备份**，且原生 Rust Hook 上报二进制 `dario-hook` 冷启动 `< 5ms`、离线静默降级 `exit 0`，绝不阻塞任何 Agent。
 
 | Agent | 接入方式 | 跳转策略 | 精准度 |
 |---|---|---|---|
 | **Antigravity** | `~/.gemini/config/hooks.json` (`PreInvocation` / `Stop`) | 读取 `conversation_summaries.db` 真实侧边栏标题 + 激活后自动 `⌘K → ⌘V → Return` | 会话级直达（需辅助功能权限） |
 | **DeepSeek Harness (`dsh`)** | `~/.dsh/cordis.patch.yml` 挂载原生 Cordis 插件 (`agent/status`) | `lsappinfo` + JXA 原地切回 Chrome/Edge/Arc/Brave/Safari 已有 `127.0.0.1:3080` 标签页并匹配 `?session=` | 会话标签页原地直达（不弹新窗） |
+| **WorkBuddy（腾讯职场 AI）** | `~/.workbuddy/settings.json` (`UserPromptSubmit` / `Stop`，Windows 自动转 Git Bash `/` 路径) | 原生深度链接 `workbuddy://chat/<session_id>` + `com.tencent.workbuddy.mac` / `workbuddy.exe` 兜底 | 会话级直达 |
 | **Cursor / Grok Build** | `~/.cursor/hooks.json` (`beforeSubmitPrompt` / `stop`) | 官方深度链接 `cursor://anysphere.cursor-deeplink/agent?id=<id>` + Bundle ID 兜底 | 会话级直达 |
 | **Codex (Desktop & CLI)** | `~/.codex/hooks.json` (`UserPromptSubmit` / `Stop`) + `config.toml` `notify` | 桌面版 `codex://threads/<id>` / `com.openai.codex`；CLI 走终端精准路由 | Desktop 线程级 / CLI 标签页级 |
 | **Claude Code** | `~/.claude/settings.json` (`UserPromptSubmit` / `Stop`) | 终端复用器 + 宿主终端精准定位 | Tab / Split Pane 级 |
