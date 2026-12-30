@@ -175,7 +175,7 @@ export class CustomFeederRunner {
     if (!tex) {
       const dpr = 2;
       const font =
-        '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
+        '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
       const c = document.createElement('canvas');
       const ctx = c.getContext('2d');
       ctx.font = font;

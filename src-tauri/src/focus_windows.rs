@@ -220,7 +220,7 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
     let is_dedicated_other_gui = matches!(
         agent_low.as_str(),
         "cursor" | "workbuddy" | "windsurf" | "dsh" | "deepseek-harness" | "deepseek"
-    );
+    ) || crate::agent_contract::lookup_custom_focus_url_template(&agent_low).is_some();
     if agent_low == "antigravity"
         || (!is_dedicated_other_gui
             && (target
@@ -359,6 +359,37 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
             target.parent_pid,
             &task.title,
         );
+    }
+
+    // 1g. 统一 Agent 扩展包声明的自定义深度链接模板（~/.dario-pet/agents/<id>/agent.json -> focus.urlTemplate）
+    //     在 Windows 上先校验协议注册（http/https 或已注册的自定义协议），避免未安装客户端时触发 Microsoft Store 弹窗。
+    if is_real_session_id(&task.session_id) {
+        if let Some((app_label, tpl)) =
+            crate::agent_contract::lookup_custom_focus_url_template(&agent_low)
+        {
+            let sid = task.session_id.trim();
+            if sid
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                let url = tpl.replace("{sessionId}", sid);
+                let scheme_ok = url
+                    .split_once("://")
+                    .map(|(s, _)| {
+                        s.eq_ignore_ascii_case("http")
+                            || s.eq_ignore_ascii_case("https")
+                            || is_url_protocol_registered(s)
+                    })
+                    .unwrap_or(false);
+                if scheme_ok && shell_open(&url).is_ok() {
+                    let label = app_label.unwrap_or_else(|| task.visual.name.clone());
+                    return Ok(format!(
+                        "已通过扩展深度链接直达 {} 会话 · {}",
+                        label, task.title
+                    ));
+                }
+            }
+        }
     }
 
     // =========================================================================
