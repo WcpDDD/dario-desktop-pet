@@ -11,6 +11,17 @@ import { DafeiyuMaidFeeder } from './dafeiyuFeeder.js';
  * - 快捷键/点击弹出：完成胶囊化作流光跃迁飞出，聚焦对应 Agent 会话
  */
 
+const END_REASON_LABELS = {
+  interrupt: '已中断',
+  rate_limit: '触发限额',
+  account_hold: '账号暂停',
+  failure: '请求失败',
+};
+
+function activeHelpersCount(task) {
+  return (task?.children || []).filter((c) => !c.done).length;
+}
+
 function easeOutCubic(t) {
   return 1 - Math.pow(1 - t, 3);
 }
@@ -312,9 +323,11 @@ export class DarioPetRenderer {
 
   getTaskPillTexture(task, mode = 'running', isHead = false) {
     const v = task.visual || { short: task.agent, hex: '#f97316', code: 'AG' };
-    const rawTitle = (task.title || task.sessionId || '任务').trim();
+    const baseTitle = (task.title || task.sessionId || '任务').trim();
+    const reason = mode === 'completed' ? END_REASON_LABELS[task.endReason] : null;
+    const rawTitle = reason ? `${reason} · ${baseTitle}` : baseTitle;
     const hk = isHead && mode === 'completed' ? this.hotkeyLabel : '';
-    const key = `pill:${mode}:${isHead ? 'head' : 'item'}:${hk}:${v.short}:${v.hex}:${rawTitle}`;
+    const key = `pill:${mode}:${isHead ? 'head' : 'item'}:${hk}:${v.short}:${v.hex}:${reason || ''}:${baseTitle}`;
     if (this.pillTexCache.has(key)) return this.pillTexCache.get(key);
 
     const dpr = 2;
@@ -355,10 +368,23 @@ export class DarioPetRenderer {
     const r = 14;
 
     ctx.save();
-    ctx.shadowColor = isDone ? '#10b981' : v.hex;
+    const isAbnormal = isDone && Boolean(reason);
+    ctx.shadowColor = isAbnormal ? '#f59e0b' : isDone ? '#10b981' : v.hex;
     ctx.shadowBlur = isHead && isDone ? 13 : isDone ? 9 : 8;
-    ctx.fillStyle = isDone ? 'rgba(9, 26, 22, 0.95)' : 'rgba(17, 22, 34, 0.94)';
-    ctx.strokeStyle = isHead && isDone ? '#6ee7b7' : isDone ? '#34d399' : v.hex;
+    ctx.fillStyle = isAbnormal
+      ? 'rgba(34, 21, 10, 0.95)'
+      : isDone
+        ? 'rgba(9, 26, 22, 0.95)'
+        : 'rgba(17, 22, 34, 0.94)';
+    ctx.strokeStyle = isAbnormal
+      ? isHead
+        ? '#fcd34d'
+        : '#f59e0b'
+      : isHead && isDone
+        ? '#6ee7b7'
+        : isDone
+          ? '#34d399'
+          : v.hex;
     ctx.lineWidth = isHead && isDone ? 2.2 : isDone ? 1.8 : 1.8;
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, r);
@@ -431,7 +457,9 @@ export class DarioPetRenderer {
 
   getBellyOrbTexture(task) {
     const v = task.visual || { code: 'AG', hex: '#f97316' };
-    const key = `orb:${v.code}:${v.hex}`;
+    const children = activeHelpersCount(task);
+    const badge = children > 9 ? '9+' : children;
+    const key = `orb:${v.code}:${v.hex}:${badge}`;
     if (this.orbTexCache.has(key)) return this.orbTexCache.get(key);
 
     const dpr = 2;
@@ -472,6 +500,19 @@ export class DarioPetRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(v.code, cx, cy + 0.8);
+
+    if (badge) {
+      ctx.fillStyle = '#202431';
+      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = '#ffefd3';
+      ctx.beginPath();
+      ctx.arc(32, 12, 7.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '800 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillStyle = '#fff4cb';
+      ctx.fillText(String(badge), 32, 12.5, 12);
+    }
 
     const tex = PIXI.Texture.from(c, { resolution: dpr });
     this.orbTexCache.set(key, tex);
@@ -1174,6 +1215,8 @@ export class DarioPetRenderer {
     const n = runningTasks.length;
     runningTasks.forEach((task, idx) => {
       const stillEntering = this.eatAnims.some((a) => a.task.id === task.id && a.t < 0.78);
+      const children = activeHelpersCount(task);
+      const badgeKey = children > 9 ? '9+' : children;
       let ob = this.bellyOrbs.get(task.id);
       if (!ob) {
         const sp = new PIXI.Sprite(this.getBellyOrbTexture(task));
@@ -1185,8 +1228,15 @@ export class DarioPetRenderer {
           sprite: sp,
           phase: idx * 2.1 + Math.random() * 1.5,
           speed: 0.95 + (idx % 3) * 0.32,
+          badgeKey,
         };
         this.bellyOrbs.set(task.id, ob);
+      } else if (ob.badgeKey !== badgeKey) {
+        if (children > (typeof ob.badgeKey === 'number' ? ob.badgeKey : 9)) {
+          this.bellyJiggleVel += 1.4;
+        }
+        ob.badgeKey = badgeKey;
+        ob.sprite.texture = this.getBellyOrbTexture(task);
       }
 
       if (stillEntering || this.blowout.isHidingBellyOrbs()) {

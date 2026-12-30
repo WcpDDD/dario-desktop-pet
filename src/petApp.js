@@ -768,6 +768,16 @@ function handleEnvelope(env) {
     renderer.blowout.checkAutoTrigger(queues.running, landmarks);
     const exitPort = renderer.onTaskComplete(env.task, landmarks);
     if (exitPort !== 'mouth') sfx.playComplete();
+    const endReasonMap = {
+      interrupt: '已中断',
+      rate_limit: '触发限额',
+      account_hold: '账号暂停',
+      failure: '请求失败',
+    };
+    const reasonText = endReasonMap[env.task.endReason];
+    if (reasonText) {
+      showToast(`⚠ ${env.task.visual?.short || env.task.agent} · ${reasonText}`);
+    }
     if (exitPort === 'mouth') {
       sayQuip('barfComplete');
     } else if (env.task.agent === 'workbuddy') {

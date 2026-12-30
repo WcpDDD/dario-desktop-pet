@@ -54,6 +54,12 @@ pub fn write_runtime_port(port: u16) {
 pub enum HookEventKind {
     Start,
     End,
+    Interrupt,
+    RateLimit,
+    AccountHold,
+    Failure,
+    ChildStart,
+    ChildEnd,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -83,6 +89,10 @@ pub struct FocusTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookPayload {
+    #[serde(default)]
+    pub child_id: Option<String>,
+    #[serde(default)]
+    pub turn_id: Option<String>,
     pub agent: String,
     pub event: HookEventKind,
     pub session_id: Option<String>,
@@ -129,6 +139,14 @@ pub fn agent_visual_meta(agent_id: &str) -> AgentVisualMeta {
             code: "CX".into(),
             emoji: "🟢".into(),
             hex: "#10b981".into(),
+        },
+        "codex-cli" => AgentVisualMeta {
+            id: "codex-cli".into(),
+            name: "Codex CLI".into(),
+            short: "CLI".into(),
+            code: ">_".into(),
+            emoji: "🟢".into(),
+            hex: "#087764".into(),
         },
         "gemini-cli" | "gemini" => AgentVisualMeta {
             id: "gemini-cli".into(),
@@ -200,7 +218,21 @@ pub fn agent_visual_meta(agent_id: &str) -> AgentVisualMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChildTask {
+    pub id: String,
+    pub role: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskItem {
+    #[serde(default)]
+    pub end_reason: Option<String>,
+    #[serde(default)]
+    pub children: Vec<ChildTask>,
+    #[serde(skip)]
+    pub turn_id: Option<String>,
     pub id: String,
     pub agent: String,
     pub visual: AgentVisualMeta,
@@ -347,6 +379,7 @@ pub struct AgentPluginStatus {
     pub config_path: String,
     pub detected: bool,
     pub installed: bool,
+    pub needs_update: bool,
     pub source: String, // "builtin" | "custom"
     pub visual: AgentVisualMeta,
     pub hook_events: Vec<String>,

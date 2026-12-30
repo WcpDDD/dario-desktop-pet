@@ -1,5 +1,8 @@
-use crate::models::{agent_visual_meta, HookPayload, PopOrder, QueueSnapshot, TaskItem};
+use crate::models::{
+    agent_visual_meta, ChildTask, HookEventKind, HookPayload, PopOrder, QueueSnapshot, TaskItem,
+};
 use chrono::Utc;
+use std::collections::VecDeque;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -11,9 +14,17 @@ pub enum QueueAction {
     Ignored(TaskItem),
 }
 
+struct RecentFinished {
+    agent: String,
+    session: String,
+    turn: Option<String>,
+    time: i64,
+}
+
 pub struct QueueManager {
     pub running: Vec<TaskItem>,
     pub completed: Vec<TaskItem>,
+    recent: VecDeque<RecentFinished>,
 }
 
 impl QueueManager {
@@ -21,6 +32,7 @@ impl QueueManager {
         Self {
             running: Vec::new(),
             completed: Vec::new(),
+            recent: VecDeque::new(),
         }
     }
 
@@ -50,6 +62,78 @@ impl QueueManager {
         format!("{} 会话", agent_visual_meta(&payload.agent).short)
     }
 
+    /// 子代理仅归属仍在运行的精确父会话；终态优先，晚到的 start 不能复活已结束的子代理
+    pub fn handle_child(&mut self, payload: HookPayload) -> Option<TaskItem> {
+        let sid = payload.session_id.filter(|s| !s.trim().is_empty())?;
+        let id = payload
+            .child_id
+            .filter(|s| !s.trim().is_empty() && s.len() <= 256)?;
+        let parent = self
+            .running
+            .iter_mut()
+            .find(|t| t.agent == payload.agent && t.session_id == sid)?;
+        if matches!((&parent.turn_id, &payload.turn_id), (Some(a), Some(b)) if a != b) {
+            return None;
+        }
+        let done = payload.event == HookEventKind::ChildEnd;
+        if let Some(child) = parent.children.iter_mut().find(|c| c.id == id) {
+            if !done || child.done {
+                return None;
+            }
+            child.done = true;
+        } else {
+            if parent.children.len() >= 64 {
+                return None;
+            }
+            let role = payload
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("助手")
+                .chars()
+                .take(28)
+                .collect();
+            parent.children.push(ChildTask { id, role, done });
+        }
+        Some(parent.clone())
+    }
+
+    pub fn remember_finished(&mut self, task: &TaskItem) {
+        if self.recent.len() >= 64 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(RecentFinished {
+            agent: task.agent.clone(),
+            session: task.session_id.clone(),
+            turn: task.turn_id.clone(),
+            time: task.completed_at.unwrap_or_default(),
+        });
+    }
+
+    /// Stop 与 notify 可能先后送达，弹走胶囊后也能识别刚结算过的同一轮次避免重复弹出
+    pub fn is_replay(&self, payload: &HookPayload) -> bool {
+        let Some(sid) = &payload.session_id else {
+            return false;
+        };
+        let now = Utc::now().timestamp_millis();
+        self.recent.iter().rev().any(|meal| {
+            if meal.agent != payload.agent || meal.session != *sid {
+                return false;
+            }
+            let age = now - meal.time;
+            if let (Some(a), Some(b)) = (&payload.turn_id, &meal.turn) {
+                return a == b && (0..=120_000).contains(&age);
+            }
+            payload.event == HookEventKind::End
+                && (0..=5_000).contains(&age)
+                && !self
+                    .running
+                    .iter()
+                    .any(|t| t.agent == payload.agent && t.session_id == *sid)
+        })
+    }
+
     pub fn handle_start(&mut self, payload: HookPayload) -> QueueAction {
         let now = Utc::now().timestamp_millis();
         let session_id = payload
@@ -58,6 +142,8 @@ impl QueueManager {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("sess_{}", &Uuid::new_v4().simple().to_string()[..6]));
         let title = Self::normalize_title(&payload);
+        self.recent
+            .retain(|meal| (0..=120_000).contains(&(now - meal.time)));
 
         // 若同一 (agent, session_id) 已在运行中，更新上下文而非重复堆叠
         if let Some(existing) = self
@@ -65,6 +151,10 @@ impl QueueManager {
             .iter_mut()
             .find(|t| t.agent == payload.agent && t.session_id == session_id)
         {
+            if payload.turn_id.is_some() && payload.turn_id != existing.turn_id {
+                existing.children.clear();
+                existing.turn_id = payload.turn_id;
+            }
             existing.title = title;
             existing.started_at = now;
             if payload.cwd.is_some() {
@@ -84,6 +174,9 @@ impl QueueManager {
 
         let visual = agent_visual_meta(&payload.agent);
         let item = TaskItem {
+            end_reason: None,
+            children: Vec::new(),
+            turn_id: payload.turn_id,
             id: Uuid::new_v4().to_string(),
             agent: payload.agent,
             visual,
@@ -101,20 +194,39 @@ impl QueueManager {
 
     pub fn handle_end(&mut self, payload: HookPayload) -> QueueAction {
         let now = Utc::now().timestamp_millis();
+        let sid = payload
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
-        // 1. 优先按 (agent, session_id) 精确匹配运行中任务
-        let found_idx = if let Some(sid) = payload.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        // 1. 优先按 (agent, session_id) 精确匹配；若显式传入了 session_id 却未命中，绝不乱吞其它并行会话！
+        let exact = sid.and_then(|s| {
             self.running
                 .iter()
-                .position(|t| t.agent == payload.agent && t.session_id == sid)
-                .or_else(|| self.running.iter().position(|t| t.agent == payload.agent))
+                .position(|t| t.agent == payload.agent && t.session_id == s)
+        });
+        let found_idx = if sid.is_some() {
+            exact
         } else {
             self.running.iter().position(|t| t.agent == payload.agent)
         };
 
         let mut task = if let Some(idx) = found_idx {
+            // 若旧轮次的异常/结束事件晚到，忽略避免误关当前新轮次
+            if matches!(
+                (&self.running[idx].turn_id, &payload.turn_id),
+                (Some(a), Some(b)) if a != b
+            ) {
+                return QueueAction::Ignored(self.running[idx].clone());
+            }
             let mut item = self.running.remove(idx);
-            if let Some(new_title) = payload.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(new_title) = payload
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 item.title = new_title.chars().take(28).collect();
             }
             if item.focus_target.workspace.is_none() && payload.focus_target.workspace.is_some() {
@@ -122,15 +234,50 @@ impl QueueManager {
             }
             item
         } else {
-            // 若刚刚（5 秒内）已完成过同一 (agent, session_id)（例如 Codex hooks.json Stop 与 config.toml notify 同时触发），静默去重避免重复吐出动画
-            if let Some(sid) = payload.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
-                if let Some(recent) = self.completed.iter().find(|t| {
-                    t.agent == payload.agent
-                        && t.session_id == sid
-                        && t.completed_at.map(|ts| (now - ts).abs() <= 5_000).unwrap_or(false)
+            // 若刚刚已完成过同一 (agent, session_id)，静默去重避免重复吐出动画
+            if self.is_replay(&payload) {
+                if let Some(recent) = sid.and_then(|s| {
+                    self.completed
+                        .iter()
+                        .find(|t| t.agent == payload.agent && t.session_id == s)
                 }) {
                     return QueueAction::Ignored(recent.clone());
                 }
+                let dummy = TaskItem {
+                    end_reason: None,
+                    children: Vec::new(),
+                    turn_id: payload.turn_id.clone(),
+                    id: Uuid::new_v4().to_string(),
+                    agent: payload.agent.clone(),
+                    visual: agent_visual_meta(&payload.agent),
+                    session_id: sid.unwrap_or("replay").to_string(),
+                    title: Self::normalize_title(&payload),
+                    cwd: payload.cwd.clone(),
+                    pid: payload.pid,
+                    started_at: now,
+                    completed_at: Some(now),
+                    focus_target: payload.focus_target.clone(),
+                };
+                return QueueAction::Ignored(dummy);
+            }
+            // 未匹配的 Interrupt / Failure 不应凭空捏造胶囊（仅 RateLimit/AccountHold/普通 End 可建完成项）
+            if matches!(payload.event, HookEventKind::Interrupt) {
+                let dummy = TaskItem {
+                    end_reason: Some("interrupt".into()),
+                    children: Vec::new(),
+                    turn_id: payload.turn_id.clone(),
+                    id: Uuid::new_v4().to_string(),
+                    agent: payload.agent.clone(),
+                    visual: agent_visual_meta(&payload.agent),
+                    session_id: sid.unwrap_or("unmatched").to_string(),
+                    title: Self::normalize_title(&payload),
+                    cwd: payload.cwd.clone(),
+                    pid: payload.pid,
+                    started_at: now,
+                    completed_at: Some(now),
+                    focus_target: payload.focus_target.clone(),
+                };
+                return QueueAction::Ignored(dummy);
             }
             // 某些只支持 end notify 的 Agent（如旧版 Codex notify）：直接构造完成项，确保不漏单
             let visual = agent_visual_meta(&payload.agent);
@@ -140,6 +287,9 @@ impl QueueManager {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("sess_{}", &Uuid::new_v4().simple().to_string()[..6]));
             TaskItem {
+                end_reason: None,
+                children: Vec::new(),
+                turn_id: payload.turn_id.clone(),
                 id: Uuid::new_v4().to_string(),
                 agent: payload.agent.clone(),
                 visual,
@@ -153,7 +303,15 @@ impl QueueManager {
             }
         };
 
+        task.end_reason = match payload.event {
+            HookEventKind::Interrupt => Some("interrupt".into()),
+            HookEventKind::RateLimit => Some("rate_limit".into()),
+            HookEventKind::AccountHold => Some("account_hold".into()),
+            HookEventKind::Failure => Some("failure".into()),
+            _ => None,
+        };
         task.completed_at = Some(now);
+        self.remember_finished(&task);
         // 避免同一会话在完成队列里堆重复两条
         self.completed
             .retain(|t| !(t.agent == task.agent && t.session_id == task.session_id));
@@ -249,6 +407,8 @@ mod tests {
 
     fn sample_payload(agent: &str, event: HookEventKind, sid: &str, title: &str) -> HookPayload {
         HookPayload {
+            child_id: None,
+            turn_id: None,
             agent: agent.into(),
             event,
             session_id: Some(sid.into()),
@@ -257,6 +417,42 @@ mod tests {
             pid: None,
             focus_target: FocusTarget::default(),
         }
+    }
+
+    #[test]
+    fn subagents_attach_to_parent_and_terminal_done_wins() {
+        let mut q = QueueManager::new();
+        q.handle_start(sample_payload("cursor", HookEventKind::Start, "conv-1", "重构路由"));
+
+        let mut c1 = sample_payload("cursor", HookEventKind::ChildStart, "conv-1", "explore");
+        c1.child_id = Some("sub-a".into());
+        let updated = q.handle_child(c1).expect("childstart should attach");
+        assert_eq!(updated.children.len(), 1);
+        assert!(!updated.children[0].done);
+
+        let mut c1_end = sample_payload("cursor", HookEventKind::ChildEnd, "conv-1", "explore");
+        c1_end.child_id = Some("sub-a".into());
+        let updated = q.handle_child(c1_end).expect("childend should mark done");
+        assert!(updated.children[0].done);
+
+        // 晚到的重复 ChildStart 不能复活已结束的子代理
+        let mut c1_late = sample_payload("cursor", HookEventKind::ChildStart, "conv-1", "explore");
+        c1_late.child_id = Some("sub-a".into());
+        assert!(q.handle_child(c1_late).is_none());
+
+        // 不存在的父会话不应创建孤儿子代理
+        let mut orphan = sample_payload("cursor", HookEventKind::ChildStart, "conv-other", "shell");
+        orphan.child_id = Some("sub-x".into());
+        assert!(q.handle_child(orphan).is_none());
+    }
+
+    #[test]
+    fn out_of_order_end_never_consumes_another_thread() {
+        let mut q = QueueManager::new();
+        q.handle_start(sample_payload("codex", HookEventKind::Start, "thread-a", "A"));
+        q.handle_end(sample_payload("codex", HookEventKind::End, "thread-b", "B"));
+        assert_eq!(q.running.len(), 1);
+        assert_eq!(q.running[0].session_id, "thread-a");
     }
 
     #[test]

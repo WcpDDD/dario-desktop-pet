@@ -92,15 +92,27 @@ impl AppCore {
     pub fn handle_hook_event(&self, payload: HookPayload) -> PetEventEnvelope {
         let (kind, task, snapshot, should_emit) = {
             let mut q = self.queue.lock().unwrap();
-            let action = match payload.event {
-                HookEventKind::Start => q.handle_start(payload),
-                HookEventKind::End => q.handle_end(payload),
-            };
-            let (k, t, emit) = match action {
-                QueueAction::Started(t) => ("started".to_string(), Some(t), true),
-                QueueAction::Updated(t) => ("updated".to_string(), Some(t), true),
-                QueueAction::Completed(t) => ("completed".to_string(), Some(t), true),
-                QueueAction::Ignored(t) => ("ignored".to_string(), Some(t), false),
+            let (k, t, emit) = match payload.event {
+                HookEventKind::ChildStart | HookEventKind::ChildEnd => match q.handle_child(payload) {
+                    Some(t) => ("updated".to_string(), Some(t), true),
+                    None => ("ignored".to_string(), None, false),
+                },
+                HookEventKind::Start => match q.handle_start(payload) {
+                    QueueAction::Started(t) => ("started".to_string(), Some(t), true),
+                    QueueAction::Updated(t) => ("updated".to_string(), Some(t), true),
+                    QueueAction::Completed(t) => ("completed".to_string(), Some(t), true),
+                    QueueAction::Ignored(t) => ("ignored".to_string(), Some(t), false),
+                },
+                HookEventKind::End
+                | HookEventKind::Interrupt
+                | HookEventKind::RateLimit
+                | HookEventKind::AccountHold
+                | HookEventKind::Failure => match q.handle_end(payload) {
+                    QueueAction::Started(t) => ("started".to_string(), Some(t), true),
+                    QueueAction::Updated(t) => ("updated".to_string(), Some(t), true),
+                    QueueAction::Completed(t) => ("completed".to_string(), Some(t), true),
+                    QueueAction::Ignored(t) => ("ignored".to_string(), Some(t), false),
+                },
             };
             (k, t, q.snapshot(), emit)
         };
@@ -252,18 +264,29 @@ fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let r = snapshot.running.len();
         let c = snapshot.completed.len();
+        let helpers: usize = snapshot
+            .running
+            .iter()
+            .flat_map(|t| &t.children)
+            .filter(|ch| !ch.done)
+            .count();
 
         #[cfg(target_os = "macos")]
         {
-            // 空闲时只显示紧凑圆头像（避免被 MacBook 刘海挤掉）；有任务时紧凑显示数字
+            // 空闲时只显示紧凑圆头像（避免被 MacBook 刘海挤掉）；有任务或子代理时紧凑显示数字
+            let sub = if helpers > 0 {
+                format!("↳{}", helpers)
+            } else {
+                String::new()
+            };
             let title = if r == 0 && c == 0 {
                 String::new()
             } else if r >= 5 {
-                format!("🍉{}·{}", r, c)
+                format!("🍉{}{}·{}", r, sub, c)
             } else if c > 0 {
-                format!("{}·✓{}", r, c)
+                format!("{}{}·✓{}", r, sub, c)
             } else {
-                format!("{}", r)
+                format!("{}{}", r, sub)
             };
             let _ = tray.set_title(Some(title));
         }
@@ -273,6 +296,11 @@ fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot) {
             // Windows 任务栏托盘不支持 set_title 文字，改用 tooltip + 动态数字角标图标
             let tip = if r == 0 && c == 0 {
                 "达里奥桌宠 · 空闲待命（点击管理 Hook / 退出）".to_string()
+            } else if helpers > 0 {
+                format!(
+                    "达里奥桌宠 · 运行中 {}（子代理 {}）· 已完成 {}（按快捷键跳转）",
+                    r, helpers, c
+                )
             } else {
                 format!("达里奥桌宠 · 运行中 {} · 已完成 {}（按快捷键跳转）", r, c)
             };
@@ -646,6 +674,8 @@ fn spawn_overload_demo_tasks(core_bg: Arc<AppCore>, threshold: usize) {
                 agent: ag.to_string(),
                 event: HookEventKind::Start,
                 session_id: Some(format!("{}{}", batch_prefix, idx)),
+                child_id: None,
+                turn_id: None,
                 title: Some(title.to_string()),
                 cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
                 pid: None,
@@ -686,6 +716,8 @@ fn spawn_dsh_feed_demo(core: Arc<AppCore>) {
         agent: "dsh".into(),
         event: HookEventKind::Start,
         session_id: Some(sid.clone()),
+        child_id: None,
+        turn_id: None,
         title: Some("大肥鱼跪滑硬塞 · 白饭任务".into()),
         cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
         pid: None,
@@ -740,17 +772,33 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
     )?;
     let item_dash = MenuItem::with_id(app, "dashboard", "🎛 打开控制中心（Hook / 队列 / 设置）", true, None::<&str>)?;
 
-    // 子菜单 1：手动逐个安装 / 卸载各 Agent Hook！
+    // 子菜单 1：手动逐个安装 / 更新 / 卸载各 Agent Hook！
     let mut hook_items: Vec<Box<dyn tauri::menu::IsMenuItem<tauri::Wry>>> = Vec::new();
     for p in &plugins {
-        let mark = if p.installed { "✓" } else if p.detected { "○" } else { "·" };
-        let status = if p.installed { "已安装 · 点击卸载" } else if p.detected { "已检测到 · 点击安装" } else { "点击安装" };
+        let mark = if p.installed {
+            "✓"
+        } else if p.needs_update {
+            "⬆"
+        } else if p.detected {
+            "○"
+        } else {
+            "·"
+        };
+        let status = if p.installed {
+            "已安装 · 点击卸载"
+        } else if p.needs_update {
+            "可更新 · 点击更新"
+        } else if p.detected {
+            "已检测到 · 点击安装"
+        } else {
+            "点击安装"
+        };
         let label = format!("{} {} ({})", mark, p.name, status);
         let item = MenuItem::with_id(app, format!("hook_toggle:{}", p.id), label, true, None::<&str>)?;
         hook_items.push(Box::new(item));
     }
     hook_items.push(Box::new(PredefinedMenuItem::separator(app)?));
-    hook_items.push(Box::new(MenuItem::with_id(app, "hook_install_detected", "✨ 一键安装所有已检测到的 Agent", true, None::<&str>)?));
+    hook_items.push(Box::new(MenuItem::with_id(app, "hook_install_detected", "✨ 一键安装 / 更新所有已检测到的 Agent", true, None::<&str>)?));
     hook_items.push(Box::new(MenuItem::with_id(app, "hook_uninstall_all", "🗑 卸载全部 Agent Hook", true, None::<&str>)?));
     let hook_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = hook_items.iter().map(|b| b.as_ref()).collect();
     let sub_hooks = Submenu::with_items(app, "🔌 手动安装 / 卸载 Agent Hook", true, &hook_refs)?;
@@ -978,7 +1026,7 @@ fn install_all_detected_plugins(app: AppHandle, core: State<'_, Arc<AppCore>>, i
     let all = include_undetected.unwrap_or(false);
     let mut results = Vec::new();
     for st in reg.list_statuses() {
-        if all || st.detected {
+        if all || st.detected || st.needs_update {
             if let Ok(msg) = reg.install(&st.id, &hook_bin) {
                 results.push(msg);
             }
@@ -994,7 +1042,7 @@ fn uninstall_all_plugins(app: AppHandle, core: State<'_, Arc<AppCore>>) -> Resul
     let reg = PluginRegistry::load();
     let mut results = Vec::new();
     for st in reg.list_statuses() {
-        if st.installed {
+        if st.installed || st.needs_update {
             if let Ok(msg) = reg.uninstall(&st.id) {
                 results.push(msg);
             }
@@ -1123,11 +1171,14 @@ fn simulate_hook_event(
     event: HookEventKind,
     title: Option<String>,
     session_id: Option<String>,
+    child_id: Option<String>,
 ) -> PetEventEnvelope {
     let payload = HookPayload {
         agent: agent.clone(),
         event,
         session_id,
+        child_id,
+        turn_id: None,
         title,
         cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
         pid: None,
@@ -1136,6 +1187,7 @@ fn simulate_hook_event(
                 "cursor" => Some("Cursor".into()),
                 "windsurf" => Some("Windsurf".into()),
                 "antigravity" => Some("Antigravity".into()),
+                "workbuddy" => Some("WorkBuddy".into()),
                 _ => Some("Terminal".into()),
             },
             ..Default::default()
@@ -1536,7 +1588,7 @@ pub fn run() {
                             let hook_bin = ensure_hook_binary_installed();
                             let reg = PluginRegistry::load();
                             for st in reg.list_statuses() {
-                                if st.detected {
+                                if st.detected || st.needs_update {
                                     let _ = reg.install(&st.id, &hook_bin);
                                 }
                             }
@@ -1546,7 +1598,7 @@ pub fn run() {
                         "hook_uninstall_all" => {
                             let reg = PluginRegistry::load();
                             for st in reg.list_statuses() {
-                                if st.installed {
+                                if st.installed || st.needs_update {
                                     let _ = reg.uninstall(&st.id);
                                 }
                             }
@@ -1573,6 +1625,8 @@ pub fn run() {
                                 agent: ag,
                                 event: HookEventKind::Start,
                                 session_id: None,
+                                child_id: None,
+                                turn_id: None,
                                 title: Some("快捷模拟任务".into()),
                                 cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
                                 pid: None,
@@ -1586,6 +1640,8 @@ pub fn run() {
                                     agent: t.agent,
                                     event: HookEventKind::End,
                                     session_id: Some(t.session_id),
+                                    child_id: None,
+                                    turn_id: None,
                                     title: Some(t.title),
                                     cwd: t.cwd,
                                     pid: None,
@@ -1601,6 +1657,8 @@ pub fn run() {
                                         agent: (*ag).to_string(),
                                         event: HookEventKind::Start,
                                         session_id: None,
+                                        child_id: None,
+                                        turn_id: None,
                                         title: Some(format!("西瓜肚测试 #{}", i + 1)),
                                         cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
                                         pid: None,

@@ -66,10 +66,10 @@
           <div class="banner-info">
             <div>
               <strong>插件化 Agent Hook 管理器</strong>
-              <p>自由手动安装或卸载每个 Agent 的监听 Hook（仅监听开始/结束，异步上报到 <code>127.0.0.1:<span id="lbl-port">47821</span></code>，无损合并且自动留存 <code>.dario.bak</code>）。</p>
+              <p>自由手动安装、升级或卸载每个 Agent 的监听 Hook（监听主任务、子代理及中断/异常结束，异步上报到 <code>127.0.0.1:<span id="lbl-port">47821</span></code>，无损合并且自动留存 <code>.dario.bak</code>）。</p>
             </div>
             <div class="banner-actions">
-              <button class="btn btn-sm btn-accent" id="btn-install-detected">✨ 一键安装已检测到</button>
+              <button class="btn btn-sm btn-accent" id="btn-install-detected">✨ 一键安装 / 更新已检测到</button>
               <button class="btn btn-sm" id="btn-install-all">📦 全部安装</button>
               <button class="btn btn-sm btn-danger" id="btn-uninstall-all">🗑 全部卸载</button>
               <button class="btn btn-sm" id="btn-toggle-new-plugin">➕ 新建自定义插件</button>
@@ -135,6 +135,7 @@
           <div class="sim-bar">
             <button class="btn btn-accent" id="btn-sim-start">+ 模拟任务开始</button>
             <button class="btn btn-green" id="btn-sim-end">✓ 模拟任务完成</button>
+            <button class="btn" id="btn-sim-subagent">🧬 模拟子代理协作</button>
             <button class="btn" id="btn-sim-5">🍉 塞满 5 个西瓜肚测试</button>
             <button class="btn btn-danger" id="btn-clear-q">清空队列</button>
           </div>

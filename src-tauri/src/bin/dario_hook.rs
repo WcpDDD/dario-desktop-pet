@@ -17,6 +17,8 @@ fn main() {
     let mut agent = String::from("custom");
     let mut event = String::from("start");
     let mut session_id: Option<String> = None;
+    let mut child_id: Option<String> = None;
+    let mut turn_id: Option<String> = None;
     let mut title: Option<String> = None;
     let mut cwd: Option<String> = None;
     let mut pid: Option<u32> = None;
@@ -41,6 +43,14 @@ fn main() {
             }
             "--session" | "-s" if i + 1 < args.len() => {
                 session_id = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--child-id" if i + 1 < args.len() => {
+                child_id = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--turn-id" if i + 1 < args.len() => {
+                turn_id = Some(args[i + 1].clone());
                 i += 2;
             }
             "--title" | "-t" if i + 1 < args.len() => {
@@ -79,11 +89,20 @@ fn main() {
         }
     }
 
-    // 读取 stdin（Claude Code / Cursor / Gemini CLI / Windsurf 均通过 stdin 传入 JSON）
+    // 读取 stdin（Claude Code / Cursor / Codex / WorkBuddy / Gemini CLI / Windsurf 均通过 stdin 传入 JSON）
     // 带硬超时保护（180ms），防止某些脚本/Shell 保持 stdin 管道打开不关闭时永久阻塞！
+    // 长提示词和 Stop 的最终回复可能超过 64 KiB，主流会话型 Agent 放宽到 4 MiB。
+    let is_codex = matches!(agent.as_str(), "codex" | "codex-cli");
+    let is_nested_subagent_host = is_codex || matches!(agent.as_str(), "claude-code" | "workbuddy");
+    let is_cursor = agent == "cursor";
+    let limit = if is_nested_subagent_host || is_cursor {
+        4 * 1024 * 1024
+    } else {
+        65536
+    };
     let mut raw_json = positional_json.unwrap_or_default();
     if raw_json.is_empty() && !std::io::stdin().is_terminal() {
-        if let Some(buf) = read_stdin_with_timeout(Duration::from_millis(180)) {
+        if let Some(buf) = read_stdin_with_timeout(Duration::from_millis(180), limit) {
             if buf.trim_start().starts_with('{') {
                 raw_json = buf;
             }
@@ -91,6 +110,152 @@ fn main() {
     }
 
     let parsed: Value = serde_json::from_str(&raw_json).unwrap_or(Value::Null);
+
+    // 1. Claude Code / Codex / WorkBuddy：原生子代理（SubagentStart/SubagentStop）、中断与 StopFailure
+    if is_nested_subagent_host {
+        let hook = first_str(&parsed, &["hook_event_name", "hookEventName"]);
+        match hook.as_deref() {
+            Some("SubagentStart") => event = "childstart".into(),
+            Some("SubagentStop") => event = "childend".into(),
+            Some("Interrupt") => event = "interrupt".into(),
+            Some("StopFailure") if agent == "claude-code" => {
+                // 仅识别官方错误类型，不透传原始错误详情。
+                event = match parsed["error"].as_str() {
+                    Some("rate_limit") => "ratelimit",
+                    Some("account_on_hold") => "accounthold",
+                    _ => "failure",
+                }
+                .into();
+            }
+            _ => {}
+        }
+        let parsed_child = child_id
+            .clone()
+            .or_else(|| first_str(&parsed, &["agent_id", "agentId", "subagent_id", "subagentId"]));
+        if turn_id.is_none() {
+            turn_id = first_str(&parsed, &["turn_id", "turn-id", "turnId", "prompt_id"]);
+        }
+        if matches!(event.as_str(), "childstart" | "childend") {
+            // 子代理不能单独跳转，只上报归属、角色与生命周期。
+            if (event == "childend" && is_codex) || json_ack {
+                println!("{{}}");
+            }
+            let parent = session_id
+                .clone()
+                .or_else(|| first_str(&parsed, &["session_id", "sessionId", "thread_id", "thread-id", "threadId"]));
+            if let (Some(cid), Some(parent)) = (parsed_child, parent) {
+                let role = title
+                    .clone()
+                    .or_else(|| first_str(&parsed, &["agent_type", "agentType", "subagent_type"]))
+                    .unwrap_or_else(|| "助手".into());
+                let payload = json!({
+                    "agent": agent,
+                    "event": event,
+                    "sessionId": parent,
+                    "childId": cid,
+                    "turnId": turn_id,
+                    "title": role.chars().take(28).collect::<String>(),
+                });
+                let _ = post_event(port, &payload.to_string());
+            }
+            return;
+        } else if session_id.is_none() {
+            // 普通 Stop 上带 agent_id 时来自子代理自身，绝不能误结束主会话。
+            if parsed_child.is_some() {
+                if json_ack {
+                    println!("{{}}");
+                }
+                return;
+            }
+            session_id = first_str(&parsed, &["thread-id", "thread_id", "threadId", "session_id", "sessionId"]);
+            if session_id.is_none() {
+                if json_ack {
+                    println!("{{}}");
+                }
+                return;
+            }
+        }
+    }
+
+    // 2. Cursor：官方 subagentStart / subagentStop（注意 subagentStart 必须应答 {"permission":"allow"}）
+    //    以及 stop.status = "aborted" / "error" 映射到 interrupt / failure
+    if is_cursor {
+        let hook = first_str(&parsed, &["hook_event_name", "hookEventName"]);
+        match hook.as_deref() {
+            Some("subagentStart") => event = "childstart".into(),
+            Some("subagentStop") => event = "childend".into(),
+            Some("stop") => {
+                if let Some(st) = parsed.get("status").and_then(Value::as_str) {
+                    match st {
+                        "aborted" => event = "interrupt".into(),
+                        "error" => event = "failure".into(),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {
+                if event == "end" {
+                    if let Some(st) = parsed.get("status").and_then(Value::as_str) {
+                        match st {
+                            "aborted" => event = "interrupt".into(),
+                            "error" => event = "failure".into(),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if turn_id.is_none() {
+            turn_id = first_str(&parsed, &["generation_id", "generationId", "turn_id"]);
+        }
+        if matches!(event.as_str(), "childstart" | "childend") {
+            let parent = session_id.clone().or_else(|| {
+                first_str(
+                    &parsed,
+                    &[
+                        "conversation_id",
+                        "conversationId",
+                        "composer_id",
+                        "composerId",
+                        "session_id",
+                        "sessionId",
+                    ],
+                )
+            });
+            let role = title
+                .clone()
+                .or_else(|| first_str(&parsed, &["subagent_type", "subagentType", "agent_type", "agentType"]))
+                .unwrap_or_else(|| "助手".into());
+            let parsed_child = child_id
+                .clone()
+                .or_else(|| {
+                    first_str(
+                        &parsed,
+                        &["subagent_id", "subagentId", "agent_id", "agentId", "task_id", "taskId"],
+                    )
+                })
+                .or_else(|| turn_id.as_ref().map(|gid| format!("{}#{}", role, gid)));
+            if let (Some(cid), Some(parent)) = (parsed_child, parent) {
+                let payload = json!({
+                    "agent": agent,
+                    "event": event,
+                    "sessionId": parent,
+                    "childId": cid,
+                    "turnId": turn_id,
+                    "title": role.chars().take(28).collect::<String>(),
+                });
+                let _ = post_event(port, &payload.to_string());
+            }
+            if json_ack {
+                if event == "childstart" {
+                    println!(r#"{{"permission":"allow"}}"#);
+                } else {
+                    println!("{{}}");
+                }
+            }
+            return;
+        }
+    }
 
     // 从各主流 Agent 的真实 JSON 字段提取 session_id / cwd / title（同时兼容 camelCase 与 snake_case）
     if session_id.is_none() {
@@ -127,7 +292,7 @@ fn main() {
             .or_else(|| env::current_dir().ok().map(|p| p.to_string_lossy().to_string()));
     }
 
-    if title.is_none() {
+    if title.is_none() && !matches!(event.as_str(), "failure" | "accounthold" | "ratelimit" | "interrupt") {
         title = first_str(
             &parsed,
             &[
@@ -176,6 +341,7 @@ fn main() {
         if let Some(ev_name) = first_str(&parsed, &["hook_event_name", "event", "type"]) {
             let low = ev_name.to_lowercase();
             if low.contains("stop")
+                || (is_codex && low == "interrupt")
                 || low.contains("after")
                 || low.contains("post")
                 || low.contains("complete")
@@ -196,7 +362,13 @@ fn main() {
 
     // 采集宿主窗口 / 终端会话定位指纹（macOS: __CFBundleIdentifier / TTY / tmux；Windows: WT_SESSION / 父进程树）
     let term_program = env::var("TERM_PROGRAM").ok();
-    let bundle_id = env::var("__CFBundleIdentifier").ok();
+    let bundle_id = if agent == "codex"
+        && env::var("CODEX_INTERNAL_ORIGINATOR_OVERRIDE").as_deref() == Ok("Codex Desktop")
+    {
+        Some("com.openai.codex".into())
+    } else {
+        env::var("__CFBundleIdentifier").ok()
+    };
     let wt_session = env::var("WT_SESSION").ok().filter(|s| !s.trim().is_empty());
     let (parent_exe, parent_pid) = detect_windows_parent_host();
     let tty_dev = detect_controlling_tty();
@@ -213,8 +385,10 @@ fn main() {
     );
     let payload = json!({
         "agent": agent,
-        "event": if event == "end" { "end" } else { "start" },
+        "event": event,
         "sessionId": session_id,
+        "childId": child_id,
+        "turnId": turn_id,
         "title": title,
         "cwd": cwd,
         "pid": effective_pid,
@@ -258,11 +432,11 @@ fn read_runtime_port() -> Option<u16> {
     }
 }
 
-fn read_stdin_with_timeout(timeout: Duration) -> Option<String> {
+fn read_stdin_with_timeout(timeout: Duration, limit: u64) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = String::new();
-        let _ = std::io::stdin().take(65536).read_to_string(&mut buf);
+        let _ = std::io::stdin().take(limit).read_to_string(&mut buf);
         let _ = tx.send(buf);
     });
     rx.recv_timeout(timeout).ok()

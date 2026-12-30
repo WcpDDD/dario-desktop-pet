@@ -57,6 +57,13 @@ function showStatus(msg, isError = false) {
   toastTimer = setTimeout(() => dashToast.classList.add('hidden'), 3200);
 }
 
+const END_REASON_LABELS = {
+  interrupt: '已中断',
+  rate_limit: '触发限额',
+  account_hold: '账号暂停',
+  failure: '请求失败',
+};
+
 function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -102,9 +109,11 @@ async function refreshPlugins() {
           ${
             p.installed
               ? '<span class="tag ok">✓ 已安装</span>'
-              : p.detected
-                ? '<span class="tag detected">本机已检测到</span>'
-                : '<span class="tag muted">未检测到（仍可手动装）</span>'
+              : p.needsUpdate
+                ? '<span class="tag update">⬆ 可更新 Hook</span>'
+                : p.detected
+                  ? '<span class="tag detected">本机已检测到</span>'
+                  : '<span class="tag muted">未检测到（仍可手动装）</span>'
           }
         </div>
       </div>
@@ -114,8 +123,9 @@ async function refreshPlugins() {
         ${
           p.installed
             ? `<button class="btn btn-sm btn-danger" data-uninstall="${p.id}">卸载 Hook</button>`
-            : `<button class="btn btn-sm btn-accent" data-install="${p.id}">手动安装 Hook</button>`
+            : `<button class="btn btn-sm btn-accent" data-install="${p.id}">${p.needsUpdate ? '更新 Hook' : '手动安装 Hook'}</button>`
         }
+        ${p.needsUpdate ? `<button class="btn btn-sm btn-danger" data-uninstall="${p.id}">卸载</button>` : ''}
         <button class="btn btn-sm" data-inspect="${p.id}">📋 配置 / 片段</button>
         <button class="btn btn-sm" data-reveal="${p.id}" title="${isMac ? '在 Finder 中打开配置文件所在位置' : '在资源管理器中打开配置文件所在位置'}">📂 目录</button>
         <button class="btn btn-sm" data-test="${p.id}">⚡ 测试</button>
@@ -214,15 +224,32 @@ async function refreshPlugins() {
   }
 }
 
+function childSummary(task) {
+  const children = task.children || [];
+  if (!children.length) return '';
+  const done = children.filter((c) => c.done).length;
+  const rest = children.length - done;
+  const label = task.completedAt ? '随主任务结束' : '运行中';
+  const roles = children.map((c) => `${escapeHtml(c.role)} · ${c.done ? '已完成' : label}`);
+  return `<details class="child-list" data-parent="${escapeHtml(task.id)}">
+    <summary>子代理 ${done}/${children.length} 完成${rest ? ` · ${rest} 个${label}` : ''}</summary>
+    <div>${roles.join('<br>')}</div>
+  </details>`;
+}
+
 function renderQueues(snapshot) {
+  const expanded = new Set(
+    [...document.querySelectorAll('.child-list[open]')].map((el) => el.dataset.parent)
+  );
   currentSnapshot = snapshot;
   const r = snapshot.running.length;
   const c = snapshot.completed.length;
+  const max = currentSettings?.watermelonMax ?? 5;
   tabQCounts.textContent = `${r} / ${c}`;
   qRunCount.textContent = String(r);
   qDoneCount.textContent = String(c);
   qBellyState.textContent =
-    r === 0 ? '空腹待命（0/5）' : r >= 5 ? `🍉 西瓜肚最大极限（${r}/5）` : `西瓜肚鼓胀中（${r}/5）`;
+    r === 0 ? `空腹待命（0/${max}）` : r >= max ? `🍉 西瓜肚最大极限（${r}/${max}）` : `西瓜肚鼓胀中（${r}/${max}）`;
 
   if (r === 0) {
     qRunList.innerHTML = '<div class="empty">暂无运行中任务</div>';
@@ -234,8 +261,9 @@ function renderQueues(snapshot) {
       row.style.setProperty('--c', t.visual.hex);
       row.innerHTML = `
         <div class="q-row-info">
-          <div class="q-row-title">${t.visual.emoji} ${t.visual.name} · ${t.title}</div>
-          <div class="q-row-sub">#${t.sessionId} ${t.cwd ? '· ' + t.cwd : ''}</div>
+          <div class="q-row-title">${t.visual.emoji} ${escapeHtml(t.visual.name)} · ${escapeHtml(t.title)}</div>
+          <div class="q-row-sub">#${escapeHtml(t.sessionId)} ${t.cwd ? '· ' + escapeHtml(t.cwd) : ''}</div>
+          ${childSummary(t)}
         </div>
         <div class="row">
           <button class="btn btn-sm btn-green" data-finish="${t.id}">完成</button>
@@ -264,11 +292,13 @@ function renderQueues(snapshot) {
     snapshot.completed.forEach((t, idx) => {
       const row = document.createElement('div');
       row.className = 'q-row';
-      row.style.setProperty('--c', '#10b981');
+      const reason = END_REASON_LABELS[t.endReason];
+      row.style.setProperty('--c', reason ? '#f59e0b' : '#10b981');
       row.innerHTML = `
         <div class="q-row-info">
-          <div class="q-row-title">${t.visual.emoji} ${t.visual.name} · ${t.title}</div>
-          <div class="q-row-sub">${idx === 0 ? '队首优先弹出 · ' : ''}#${t.sessionId}</div>
+          <div class="q-row-title">${t.visual.emoji} ${escapeHtml(t.visual.name)} · ${escapeHtml(t.title)}</div>
+          <div class="q-row-sub">${reason ? `<span class="reason-tag">${escapeHtml(reason)}</span> · ` : ''}${idx === 0 ? '队首优先弹出 · ' : ''}#${escapeHtml(t.sessionId)}</div>
+          ${childSummary(t)}
         </div>
         <button class="btn btn-sm btn-pop" data-pop="${t.id}">⚡ 弹出跳转</button>
       `;
@@ -277,6 +307,10 @@ function renderQueues(snapshot) {
       });
       qDoneList.appendChild(row);
     });
+  }
+
+  for (const detail of document.querySelectorAll('.child-list')) {
+    detail.open = expanded.has(detail.dataset.parent);
   }
 }
 
@@ -425,7 +459,7 @@ document.getElementById('btn-refresh-plugins').addEventListener('click', async (
 });
 document.getElementById('btn-install-detected').addEventListener('click', async () => {
   const res = await invoke('install_all_detected_plugins', { includeUndetected: false });
-  showStatus(`✓ 已为 ${res.length} 个检测到的 Agent 安装 Hook`);
+  showStatus(`✓ 已为 ${res.length} 个已检测/待更新的 Agent 安装或升级 Hook`);
   await refreshPlugins();
 });
 document.getElementById('btn-install-all').addEventListener('click', async () => {
@@ -493,6 +527,36 @@ document.getElementById('btn-sim-end').addEventListener('click', () => {
     title: first.title,
     sessionId: first.sessionId,
   });
+});
+document.getElementById('btn-sim-subagent')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const sessionId = `sub_demo_${Date.now()}_${simSeq++}`;
+  const send = (ev, childId, title) =>
+    invoke('simulate_hook_event', {
+      agent: 'cursor',
+      event: ev,
+      sessionId,
+      childId,
+      title,
+    });
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 1600));
+  button.disabled = true;
+  try {
+    await send('start', null, '子代理协作演示 · Cursor');
+    await send('childstart', 'explore', 'explore');
+    await send('childstart', 'review', '代码审查');
+    await pause();
+    await send('childend', 'explore', 'explore');
+    await pause();
+    const last = await send('childend', 'review', '代码审查');
+    if (last.kind === 'updated') {
+      await send('end', null, '子代理协作演示 · Cursor');
+    }
+  } catch (err) {
+    showStatus(String(err), true);
+  } finally {
+    button.disabled = false;
+  }
 });
 document.getElementById('btn-sim-5').addEventListener('click', () => {
   sampleAgents.forEach((ag, i) => {

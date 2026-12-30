@@ -20,17 +20,26 @@ pub trait AgentPlugin: Send + Sync {
     fn hook_events(&self) -> Vec<String>;
     fn detect(&self) -> bool;
     fn is_installed(&self) -> bool;
+    fn has_any_hook(&self) -> bool {
+        false
+    }
+    fn needs_update(&self) -> bool {
+        !self.is_installed() && self.has_any_hook()
+    }
     fn install(&self, hook_bin: &Path) -> Result<String, String>;
     fn uninstall(&self) -> Result<String, String>;
 
     fn status(&self) -> AgentPluginStatus {
+        let installed = self.is_installed();
+        let needs_update = !installed && self.has_any_hook();
         AgentPluginStatus {
             id: self.id().to_string(),
             name: self.name().to_string(),
             description: self.description().to_string(),
             config_path: self.config_path().to_string_lossy().to_string(),
             detected: self.detect(),
-            installed: self.is_installed(),
+            installed,
+            needs_update,
             source: self.source().to_string(),
             visual: agent_visual_meta(self.id()),
             hook_events: self.hook_events(),
@@ -453,25 +462,312 @@ impl AgentPlugin for AntigravityPlugin {
     }
 }
 
+/// 判断路径字符串的文件名是否为本项目的 `dario-hook` 或 `dario-hook.exe`（跨平台兼容 `/` 与 `\`）。
+fn is_hook_binary_path(raw: &str) -> bool {
+    let trimmed = raw.trim_matches('"');
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    name == HOOK_MARKER || name == "dario-hook.exe"
+}
+
+/// 精确判定某条 Hook handler 命令是否属于 DarioPet 指定 `(agent, kind, json_ack)` 配置
+/// （避免误伤用户自己写的 `echo dario-hook` 或同一 matcher 组内的其它命令）。
+fn owns_command_ex(
+    agent: &str,
+    handler: &Value,
+    kind: &str,
+    json_ack: bool,
+    bash_paths: bool,
+) -> bool {
+    let Some(cmd) = handler.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let suffix = if json_ack {
+        format!(" --agent {} --event {} --json-ack", agent, kind)
+    } else {
+        format!(" --agent {} --event {}", agent, kind)
+    };
+    let Some(bin) = cmd.strip_suffix(&suffix) else {
+        return false;
+    };
+    if !is_hook_binary_path(bin) {
+        return false;
+    }
+    let path = Path::new(bin.trim_matches('"'));
+    if bash_paths {
+        quote_bash_shell(path) == bin || quote_shell(path) == bin
+    } else {
+        quote_shell(path) == bin
+    }
+}
+
+/// 判定某条 Hook handler 命令是否属于 DarioPet 对应 `agent` 的任意事件（用于安全卸载/升级替换，保留外部命令）。
+fn owns_agent_command(agent: &str, handler: &Value, bash_paths: bool) -> bool {
+    let Some(cmd) = handler.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let marker = format!(" --agent {} --event ", agent);
+    let Some((bin, rest)) = cmd.split_once(&marker) else {
+        return false;
+    };
+    if rest.trim().is_empty() || !is_hook_binary_path(bin) {
+        return false;
+    }
+    let path = Path::new(bin.trim_matches('"'));
+    if bash_paths {
+        quote_bash_shell(path) == bin || quote_shell(path) == bin
+    } else {
+        quote_shell(path) == bin
+    }
+}
+
+/// 通用嵌套 matcher 多事件更新器（支持 Claude Code / Codex / WorkBuddy）：
+/// - `bin = Some(path)`：幂等升级/写入全部事件，同一 matcher 下保留用户自己的其它 command；
+/// - `bin = None`：仅移除本插件命令，保留用户自定义命令与空壳外配置。
+fn update_nested_event_hooks(
+    agent: &str,
+    events: &[(&str, &str)],
+    root: &mut Value,
+    bin: Option<&Path>,
+    json_ack: bool,
+    bash_paths: bool,
+    with_timeout: Option<u64>,
+) -> Result<(), String> {
+    let hooks = root
+        .as_object_mut()
+        .ok_or("配置文件根节点不是 JSON 对象")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("hooks 字段不是 JSON 对象")?;
+
+    for (event, kind) in events {
+        if bin.is_none() && !hooks.contains_key(*event) {
+            continue;
+        }
+        let groups = hooks
+            .entry(*event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("hooks.{} 不是数组", event))?;
+
+        groups.retain_mut(|group| {
+            let Some(items) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = items.len();
+            items.retain(|item| !owns_agent_command(agent, item, bash_paths));
+            before == 0 || !items.is_empty()
+        });
+
+        if let Some(path) = bin {
+            let cmd = build_hook_cmd_ex(path, agent, kind, json_ack, bash_paths);
+            let mut handler = json!({
+                "type": "command",
+                "command": cmd
+            });
+            if let Some(t) = with_timeout {
+                handler["timeout"] = json!(t);
+            }
+            groups.push(json!({
+                "matcher": "",
+                "hooks": [handler]
+            }));
+        }
+    }
+    Ok(())
+}
+
+fn count_nested_event_hooks(
+    path: &Path,
+    agent: &str,
+    events: &[(&str, &str)],
+    json_ack: bool,
+    bash_paths: bool,
+) -> usize {
+    let Ok(root) = read_json_or_empty(path) else {
+        return 0;
+    };
+    events
+        .iter()
+        .filter(|(event, kind)| {
+            root["hooks"][*event]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+                .any(|item| owns_command_ex(agent, item, kind, json_ack, bash_paths))
+        })
+        .count()
+}
+
+fn has_any_nested_hook(
+    path: &Path,
+    agent: &str,
+    events: &[(&str, &str)],
+    bash_paths: bool,
+) -> bool {
+    let Ok(root) = read_json_or_empty(path) else {
+        return false;
+    };
+    events.iter().any(|(event, _)| {
+        root["hooks"][*event]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+            .any(|item| owns_agent_command(agent, item, bash_paths))
+    })
+}
+
+/// 通用扁平 command 数组多事件更新器（支持 Cursor / Windsurf 等）：
+/// 仅替换/卸载本插件自己的 command 条目，保留同一事件下的用户其它 Hook。
+fn update_flat_event_hooks(
+    agent: &str,
+    events: &[(&str, &str)],
+    root: &mut Value,
+    bin: Option<&Path>,
+    json_ack: bool,
+    with_version: bool,
+) -> Result<(), String> {
+    let root_obj = root
+        .as_object_mut()
+        .ok_or("配置文件根节点不是 JSON 对象")?;
+    if bin.is_some() && with_version && !root_obj.contains_key("version") {
+        root_obj.insert("version".into(), json!(1));
+    }
+    let hooks = root_obj
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("hooks 字段不是 JSON 对象")?;
+
+    for (event, kind) in events {
+        if bin.is_none() && !hooks.contains_key(*event) {
+            continue;
+        }
+        let arr = hooks
+            .entry(*event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("hooks.{} 不是数组", event))?;
+        arr.retain(|item| !owns_agent_command(agent, item, false));
+        if let Some(path) = bin {
+            let cmd = build_hook_cmd(path, agent, kind, json_ack);
+            arr.push(json!({ "command": cmd }));
+        }
+    }
+    Ok(())
+}
+
+fn count_flat_event_hooks(
+    path: &Path,
+    agent: &str,
+    events: &[(&str, &str)],
+    json_ack: bool,
+) -> usize {
+    let Ok(root) = read_json_or_empty(path) else {
+        return 0;
+    };
+    events
+        .iter()
+        .filter(|(event, kind)| {
+            root["hooks"][*event]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|item| owns_command_ex(agent, item, kind, json_ack, false))
+        })
+        .count()
+}
+
+fn has_any_flat_hook(path: &Path, agent: &str, events: &[(&str, &str)]) -> bool {
+    let Ok(root) = read_json_or_empty(path) else {
+        return false;
+    };
+    events.iter().any(|(event, _)| {
+        root["hooks"][*event]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| owns_agent_command(agent, item, false))
+    })
+}
+
+const CLAUDE_CODE_EVENTS: &[(&str, &str)] = &[
+    ("UserPromptSubmit", "start"),
+    ("Stop", "end"),
+    ("Interrupt", "interrupt"),
+    ("SubagentStart", "childstart"),
+    ("SubagentStop", "childend"),
+    ("StopFailure", "failure"),
+];
+
+const CODEX_EVENTS: &[(&str, &str)] = &[
+    ("UserPromptSubmit", "start"),
+    ("Stop", "end"),
+    ("Interrupt", "interrupt"),
+    ("SubagentStart", "childstart"),
+    ("SubagentStop", "childend"),
+];
+
+const CURSOR_EVENTS: &[(&str, &str)] = &[
+    ("beforeSubmitPrompt", "start"),
+    ("stop", "end"),
+    ("subagentStart", "childstart"),
+    ("subagentStop", "childend"),
+];
+
+const WORKBUDDY_EVENTS: &[(&str, &str)] = &[
+    ("UserPromptSubmit", "start"),
+    ("Stop", "end"),
+    ("SubagentStart", "childstart"),
+    ("SubagentStop", "childend"),
+];
+
 /// 1. Claude Code (~/.claude/settings.json)
 pub struct ClaudeCodePlugin;
 impl AgentPlugin for ClaudeCodePlugin {
     fn id(&self) -> &str { "claude-code" }
     fn name(&self) -> &str { "Claude Code" }
-    fn description(&self) -> &str { "监听 UserPromptSubmit（开始）与 Stop（完成），自动捕获终端会话" }
+    fn description(&self) -> &str { "跟踪主任务、子代理、中断与 API 失败（StopFailure），自动保留终端会话定位" }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".claude").join("settings.json") }
-    fn hook_events(&self) -> Vec<String> { vec!["UserPromptSubmit".into(), "Stop".into()] }
+    fn hook_events(&self) -> Vec<String> {
+        CLAUDE_CODE_EVENTS.iter().map(|(e, _)| (*e).to_string()).collect()
+    }
     fn detect(&self) -> bool {
         resolve_home_dir().join(".claude").exists() || which_exists("claude")
     }
     fn is_installed(&self) -> bool {
-        check_nested_matcher_installed(&self.config_path(), "UserPromptSubmit", "Stop")
+        count_nested_event_hooks(&self.config_path(), self.id(), CLAUDE_CODE_EVENTS, false, false)
+            == CLAUDE_CODE_EVENTS.len()
+    }
+    fn has_any_hook(&self) -> bool {
+        has_any_nested_hook(&self.config_path(), self.id(), CLAUDE_CODE_EVENTS, false)
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
-        install_nested_matcher_hooks(&self.config_path(), hook_bin, self.id(), "UserPromptSubmit", "Stop", false)
+        let path = self.config_path();
+        let mut root = read_json_or_empty(&path)?;
+        update_nested_event_hooks(
+            self.id(),
+            CLAUDE_CODE_EVENTS,
+            &mut root,
+            Some(hook_bin),
+            false,
+            false,
+            Some(5),
+        )?;
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已安装 Claude Code Hook 到 {}", path.display()))
     }
     fn uninstall(&self) -> Result<String, String> {
-        uninstall_nested_matcher_hooks(&self.config_path(), self.id(), "UserPromptSubmit", "Stop")
+        let path = self.config_path();
+        if !path.exists() {
+            return Ok("claude-code 未安装 Hook".into());
+        }
+        let mut root = read_json_or_empty(&path)?;
+        update_nested_event_hooks(self.id(), CLAUDE_CODE_EVENTS, &mut root, None, false, false, None)?;
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已从 {} 卸载 Claude Code Hook", path.display()))
     }
 }
 
@@ -480,26 +776,57 @@ pub struct CursorPlugin;
 impl AgentPlugin for CursorPlugin {
     fn id(&self) -> &str { "cursor" }
     fn name(&self) -> &str { "Cursor" }
-    fn description(&self) -> &str { "监听 beforeSubmitPrompt（开始）与 stop（完成），支持多项目窗口精准聚焦" }
+    fn description(&self) -> &str { "监听 beforeSubmitPrompt / stop 与 subagentStart / subagentStop，支持子代理与多项目窗口精准聚焦" }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".cursor").join("hooks.json") }
-    fn hook_events(&self) -> Vec<String> { vec!["beforeSubmitPrompt".into(), "stop".into()] }
+    fn hook_events(&self) -> Vec<String> {
+        CURSOR_EVENTS.iter().map(|(e, _)| (*e).to_string()).collect()
+    }
     fn detect(&self) -> bool {
         resolve_home_dir().join(".cursor").exists() || has_app_installed(&["Cursor.app"])
     }
     fn is_installed(&self) -> bool {
-        check_nested_matcher_installed(&self.config_path(), "beforeSubmitPrompt", "stop")
+        count_flat_event_hooks(&self.config_path(), self.id(), CURSOR_EVENTS, true)
+            == CURSOR_EVENTS.len()
+    }
+    fn has_any_hook(&self) -> bool {
+        has_any_flat_hook(&self.config_path(), self.id(), CURSOR_EVENTS)
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
-        install_flat_command_hooks(&self.config_path(), hook_bin, self.id(), "beforeSubmitPrompt", "stop", true, true)
+        let path = self.config_path();
+        let mut root = read_json_or_empty(&path)?;
+        update_flat_event_hooks(self.id(), CURSOR_EVENTS, &mut root, Some(hook_bin), true, true)?;
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已安装 Cursor Hook 到 {}", path.display()))
     }
     fn uninstall(&self) -> Result<String, String> {
-        uninstall_flat_command_hooks(&self.config_path(), self.id(), "beforeSubmitPrompt", "stop")
+        let path = self.config_path();
+        if !path.exists() {
+            return Ok("cursor 未安装 Hook".into());
+        }
+        let mut root = read_json_or_empty(&path)?;
+        update_flat_event_hooks(self.id(), CURSOR_EVENTS, &mut root, None, true, true)?;
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已从 {} 卸载 Cursor Hook", path.display()))
     }
 }
 
 /// 3. OpenAI Codex（Desktop App & CLI 双模支持：~/.codex/hooks.json + ~/.codex/config.toml notify）
 pub struct CodexPlugin;
 impl CodexPlugin {
+    fn owns_notify(item: &toml_edit::Item) -> bool {
+        let Some(args) = item.as_array() else {
+            return false;
+        };
+        args.get(0)
+            .and_then(|v| v.as_str())
+            .is_some_and(is_hook_binary_path)
+            && args
+                .iter()
+                .skip(1)
+                .map(|v| v.as_str())
+                .eq(["--agent", "codex", "--event", "end"].map(Some))
+    }
+
     fn toml_path(&self) -> PathBuf {
         resolve_home_dir().join(".codex").join("config.toml")
     }
@@ -508,11 +835,11 @@ impl AgentPlugin for CodexPlugin {
     fn id(&self) -> &str { "codex" }
     fn name(&self) -> &str { "Codex (Desktop & CLI)" }
     fn description(&self) -> &str {
-        "同时写入 ~/.codex/hooks.json（UserPromptSubmit/Stop）与 config.toml notify，支持 Codex 桌面版与 CLI（桌面版首次需在 Settings > Hooks 点 Trust）"
+        "跟踪主任务、子代理与中断，保留已有 notify。桌面版安装后请在 Settings → Hooks 信任命令"
     }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".codex").join("hooks.json") }
     fn hook_events(&self) -> Vec<String> {
-        vec!["UserPromptSubmit".into(), "Stop".into(), "notify".into()]
+        CODEX_EVENTS.iter().map(|(e, _)| (*e).to_string()).collect()
     }
     fn detect(&self) -> bool {
         resolve_home_dir().join(".codex").exists()
@@ -520,52 +847,32 @@ impl AgentPlugin for CodexPlugin {
             || has_app_installed(&["Codex.app", "ChatGPT.app"])
     }
     fn is_installed(&self) -> bool {
-        let hooks_ok = check_nested_matcher_installed(
-            &self.config_path(),
-            "UserPromptSubmit",
-            "Stop",
-        );
-        let notify_ok = fs::read_to_string(self.toml_path())
-            .ok()
-            .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
-            .and_then(|doc| doc.get("notify").map(|item| item.to_string().contains(HOOK_MARKER)))
-            .unwrap_or(false);
-        hooks_ok && notify_ok
+        count_nested_event_hooks(&self.config_path(), self.id(), CODEX_EVENTS, false, false)
+            == CODEX_EVENTS.len()
+    }
+    fn has_any_hook(&self) -> bool {
+        has_any_nested_hook(&self.config_path(), self.id(), CODEX_EVENTS, false)
+            || fs::read_to_string(self.toml_path())
+                .ok()
+                .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
+                .and_then(|doc| doc.get("notify").map(Self::owns_notify))
+                .unwrap_or(false)
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
-        // 1) 写入 Codex 官方 ~/.codex/hooks.json（UserPromptSubmit 开始 + Stop 完成，桌面版与 CLI 通用）
+        // 1) 写入 Codex 官方 ~/.codex/hooks.json（主任务 + 子代理 + 中断，桌面版与 CLI 通用）
         let hooks_path = self.config_path();
         let mut root = read_json_or_empty(&hooks_path)?;
-        let root_obj = root
-            .as_object_mut()
-            .ok_or_else(|| "hooks.json 根节点不是 JSON 对象".to_string())?;
-        let hooks_obj = root_obj
-            .entry("hooks")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or_else(|| "hooks 字段不是 JSON 对象".to_string())?;
+        update_nested_event_hooks(
+            self.id(),
+            CODEX_EVENTS,
+            &mut root,
+            Some(hook_bin),
+            false,
+            false,
+            Some(5),
+        )?;
 
-        for (ev_key, ev_kind) in [("UserPromptSubmit", "start"), ("Stop", "end")] {
-            let cmd = build_hook_cmd(hook_bin, self.id(), ev_kind, false);
-            let arr = hooks_obj
-                .entry(ev_key)
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .ok_or_else(|| format!("hooks.{} 不是数组", ev_key))?;
-            arr.retain(|entry| !entry.to_string().contains(HOOK_MARKER));
-            arr.push(json!({
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": cmd,
-                        "timeout": 5
-                    }
-                ]
-            }));
-        }
-        write_json_pretty(&hooks_path, &root)?;
-
-        // 2) 同时无损写入 ~/.codex/config.toml notify 作为完成兜底（兼容旧版 CLI 及未点 Trust 前的完成事件）
+        // 2) 同时无损写入 ~/.codex/config.toml notify 作为完成兜底（若用户已配置自己的 notify 则原样保留）
         let toml_path = self.toml_path();
         if let Some(parent) = toml_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
@@ -578,6 +885,11 @@ impl AgentPlugin for CodexPlugin {
         let mut doc = text
             .parse::<toml_edit::DocumentMut>()
             .map_err(|e| format!("解析 config.toml 失败: {}", e))?;
+
+        write_json_pretty(&hooks_path, &root)?;
+        if doc.get("notify").is_some_and(|item| !Self::owns_notify(item)) {
+            return Ok("已安装 Codex Hook，已保留你原有的 notify 配置（完成事件由 Stop Hook 处理）".into());
+        }
 
         let mut arr = toml_edit::Array::new();
         arr.push(hook_bin.to_string_lossy().to_string());
@@ -598,12 +910,12 @@ impl AgentPlugin for CodexPlugin {
         ))
     }
     fn uninstall(&self) -> Result<String, String> {
-        let _ = uninstall_nested_matcher_hooks(
-            &self.config_path(),
-            self.id(),
-            "UserPromptSubmit",
-            "Stop",
-        );
+        let path = self.config_path();
+        if path.exists() {
+            let mut root = read_json_or_empty(&path)?;
+            update_nested_event_hooks(self.id(), CODEX_EVENTS, &mut root, None, false, false, None)?;
+            write_json_pretty(&path, &root)?;
+        }
         let toml_path = self.toml_path();
         if toml_path.exists() {
             let text = fs::read_to_string(&toml_path).map_err(|e| e.to_string())?;
@@ -611,7 +923,7 @@ impl AgentPlugin for CodexPlugin {
                 .parse::<toml_edit::DocumentMut>()
                 .map_err(|e| format!("解析 config.toml 失败: {}", e))?;
             if let Some(item) = doc.get("notify") {
-                if item.to_string().contains(HOOK_MARKER) {
+                if Self::owns_notify(item) {
                     doc.remove("notify");
                     fs::write(&toml_path, doc.to_string()).map_err(|e| e.to_string())?;
                 }
@@ -1207,7 +1519,7 @@ pub struct WorkBuddyPlugin;
 impl AgentPlugin for WorkBuddyPlugin {
     fn id(&self) -> &str { "workbuddy" }
     fn name(&self) -> &str { "WorkBuddy" }
-    fn description(&self) -> &str { "监听 UserPromptSubmit / Stop（写入 ~/.workbuddy/settings.json，Windows 自动兼容 Git Bash 路径）" }
+    fn description(&self) -> &str { "监听 UserPromptSubmit / Stop 与 SubagentStart / SubagentStop（Windows 自动兼容 Git Bash 路径）" }
     fn config_path(&self) -> PathBuf {
         // 与 WorkBuddy 实机源码对齐：优先读取 WORKBUDDY_CONFIG_DIR（测试隔离时尊重 DARIO_HOME_OVERRIDE），
         // 海外版目录 `~/.workbuddy-ai` 存在且 `~/.workbuddy` 不存在时自动适配。
@@ -1232,7 +1544,9 @@ impl AgentPlugin for WorkBuddyPlugin {
             cn_dir.join("settings.json")
         }
     }
-    fn hook_events(&self) -> Vec<String> { vec!["UserPromptSubmit".into(), "Stop".into()] }
+    fn hook_events(&self) -> Vec<String> {
+        WORKBUDDY_EVENTS.iter().map(|(e, _)| (*e).to_string()).collect()
+    }
     fn detect(&self) -> bool {
         let cfg_dir_exists = self
             .config_path()
@@ -1251,22 +1565,37 @@ impl AgentPlugin for WorkBuddyPlugin {
             || proto_registered
     }
     fn is_installed(&self) -> bool {
-        check_nested_matcher_installed(&self.config_path(), "UserPromptSubmit", "Stop")
+        count_nested_event_hooks(&self.config_path(), self.id(), WORKBUDDY_EVENTS, false, true)
+            == WORKBUDDY_EVENTS.len()
+    }
+    fn has_any_hook(&self) -> bool {
+        has_any_nested_hook(&self.config_path(), self.id(), WORKBUDDY_EVENTS, true)
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
         // WorkBuddy 在 Windows 上强制通过 Git Bash 执行 Hook，开启 bash_paths 将 \ 转为 /
-        install_nested_matcher_hooks_ex(
-            &self.config_path(),
-            hook_bin,
-            "workbuddy",
-            "UserPromptSubmit",
-            "Stop",
+        let path = self.config_path();
+        let mut root = read_json_or_empty(&path)?;
+        update_nested_event_hooks(
+            self.id(),
+            WORKBUDDY_EVENTS,
+            &mut root,
+            Some(hook_bin),
             false,
             true,
-        )
+            None,
+        )?;
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已安装 WorkBuddy Hook 到 {}", path.display()))
     }
     fn uninstall(&self) -> Result<String, String> {
-        uninstall_nested_matcher_hooks(&self.config_path(), "workbuddy", "UserPromptSubmit", "Stop")
+        let path = self.config_path();
+        if !path.exists() {
+            return Ok("workbuddy 未安装 Hook".into());
+        }
+        let mut root = read_json_or_empty(&path)?;
+        update_nested_event_hooks(self.id(), WORKBUDDY_EVENTS, &mut root, None, false, true, None)?;
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已从 {} 卸载 WorkBuddy Hook", path.display()))
     }
 }
 
@@ -1359,25 +1688,37 @@ impl PluginRegistry {
                 }
             }))
             .unwrap(),
-            "claude-code" => serde_json::to_string_pretty(&json!({
-                "hooks": {
-                    "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent claude-code --event start", bin) }] }],
-                    "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent claude-code --event end", bin) }] }]
-                }
-            }))
-            .unwrap(),
-            "cursor" => serde_json::to_string_pretty(&json!({
-                "version": 1,
-                "hooks": {
-                    "beforeSubmitPrompt": [{ "command": format!("{} --agent cursor --event start --json-ack", bin) }],
-                    "stop": [{ "command": format!("{} --agent cursor --event end --json-ack", bin) }]
-                }
-            }))
-            .unwrap(),
-            "codex" => format!(
-                "# 写入 ~/.codex/config.toml\nnotify = [\"{}\", \"--agent\", \"codex\", \"--event\", \"end\"]",
-                hook_bin.display()
-            ),
+            "claude-code" => {
+                let mut root = json!({});
+                update_nested_event_hooks(
+                    "claude-code",
+                    CLAUDE_CODE_EVENTS,
+                    &mut root,
+                    Some(hook_bin),
+                    false,
+                    false,
+                    Some(5),
+                )?;
+                serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?
+            }
+            "cursor" => {
+                let mut root = json!({});
+                update_flat_event_hooks("cursor", CURSOR_EVENTS, &mut root, Some(hook_bin), true, true)?;
+                serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?
+            }
+            "codex" => {
+                let mut root = json!({});
+                update_nested_event_hooks(
+                    "codex",
+                    CODEX_EVENTS,
+                    &mut root,
+                    Some(hook_bin),
+                    false,
+                    false,
+                    Some(5),
+                )?;
+                serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?
+            }
             "gemini-cli" => serde_json::to_string_pretty(&json!({
                 "hooks": {
                     "BeforeAgent": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent gemini-cli --event start --json-ack", bin) }] }],
@@ -1401,14 +1742,17 @@ impl PluginRegistry {
                 to_file_uri(&DshPlugin::script_path())
             ),
             "workbuddy" => {
-                let wb_bin = quote_bash_shell(hook_bin);
-                serde_json::to_string_pretty(&json!({
-                    "hooks": {
-                        "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent workbuddy --event start", wb_bin) }] }],
-                        "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "command": format!("{} --agent workbuddy --event end", wb_bin) }] }]
-                    }
-                }))
-                .unwrap()
+                let mut root = json!({});
+                update_nested_event_hooks(
+                    "workbuddy",
+                    WORKBUDDY_EVENTS,
+                    &mut root,
+                    Some(hook_bin),
+                    false,
+                    true,
+                    None,
+                )?;
+                serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?
             }
             other => format!(
                 "# 通用手动接入：\n{} --agent {} --event start --session <id> --title \"任务标题\"\n{} --agent {} --event end --session <id>",
@@ -1450,6 +1794,116 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn codex_cursor_workbuddy_claude_upgrade_and_preserve_external_hooks() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("DARIO_HOME_OVERRIDE", tmp.path());
+
+        let bin = tmp.path().join("Dario Pet/dario-hook");
+
+        // 1) Codex：旧版仅装了 Stop（且与外部命令共享 matcher）+ 用户自有 notify -> needs_update = true -> 升级保留外部配置
+        let codex = CodexPlugin;
+        let other = json!({"type": "command", "command": "echo dario-hook"});
+        let group = json!({"hooks": [
+            other.clone(),
+            {"type": "command", "command": build_hook_cmd(&bin, "codex", "end", false)}
+        ]});
+        write_json_pretty(&codex.config_path(), &json!({"hooks": {"Stop": [group]}})).unwrap();
+        let notify = "notify = [\"my-notifier\", \"dario-hook\"] # preserve\n";
+        fs::write(codex.toml_path(), notify).unwrap();
+        assert!(!codex.is_installed());
+        assert!(codex.status().needs_update);
+        for _ in 0..2 {
+            codex.install(&bin).unwrap();
+            assert!(codex.is_installed());
+            assert!(!codex.status().needs_update);
+            let root = read_json_or_empty(&codex.config_path()).unwrap();
+            assert_eq!(root["hooks"]["Stop"].as_array().unwrap().len(), 2);
+            for ev in ["Interrupt", "SubagentStart", "SubagentStop"] {
+                assert_eq!(root["hooks"][ev].as_array().unwrap().len(), 1);
+            }
+            assert_eq!(fs::read_to_string(codex.toml_path()).unwrap(), notify);
+        }
+        codex.uninstall().unwrap();
+        let root = read_json_or_empty(&codex.config_path()).unwrap();
+        assert_eq!(root["hooks"]["Stop"], json!([{"hooks": [other]}]));
+        assert_eq!(root["hooks"]["Interrupt"], json!([]));
+        assert!(!codex.status().needs_update);
+        assert_eq!(fs::read_to_string(codex.toml_path()).unwrap(), notify);
+
+        // 2) Cursor：旧版 2-event 安装 + 用户自定义 hook -> needs_update = true -> 升级到 4-event 且保留用户 hook
+        let cursor = CursorPlugin;
+        let cursor_other = json!({"command": "my-cursor-audit.sh"});
+        write_json_pretty(
+            &cursor.config_path(),
+            &json!({
+                "version": 1,
+                "hooks": {
+                    "beforeSubmitPrompt": [
+                        cursor_other.clone(),
+                        {"command": build_hook_cmd(&bin, "cursor", "start", true)}
+                    ],
+                    "stop": [
+                        {"command": build_hook_cmd(&bin, "cursor", "end", true)}
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        assert!(!cursor.is_installed());
+        assert!(cursor.status().needs_update);
+        cursor.install(&bin).unwrap();
+        assert!(cursor.is_installed());
+        assert!(!cursor.status().needs_update);
+        let cur_root = read_json_or_empty(&cursor.config_path()).unwrap();
+        assert_eq!(cur_root["hooks"]["beforeSubmitPrompt"].as_array().unwrap().len(), 2);
+        assert_eq!(cur_root["hooks"]["subagentStart"].as_array().unwrap().len(), 1);
+        assert_eq!(cur_root["hooks"]["subagentStop"].as_array().unwrap().len(), 1);
+        cursor.uninstall().unwrap();
+        let cur_after = read_json_or_empty(&cursor.config_path()).unwrap();
+        assert_eq!(cur_after["hooks"]["beforeSubmitPrompt"], json!([cursor_other]));
+        assert!(!cursor.status().needs_update);
+
+        // 3) WorkBuddy：旧版 2-event 安装 -> needs_update = true -> 升级到 4-event
+        let wb = WorkBuddyPlugin;
+        write_json_pretty(
+            &wb.config_path(),
+            &json!({
+                "hooks": {
+                    "UserPromptSubmit": [{"matcher": "", "hooks": [{"type": "command", "command": build_hook_cmd_ex(&bin, "workbuddy", "start", false, true)}]}],
+                    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": build_hook_cmd_ex(&bin, "workbuddy", "end", false, true)}]}]
+                }
+            }),
+        )
+        .unwrap();
+        assert!(!wb.is_installed());
+        assert!(wb.status().needs_update);
+        wb.install(&bin).unwrap();
+        assert!(wb.is_installed());
+        assert!(!wb.status().needs_update);
+
+        // 4) Claude Code：旧版 2-event 安装 -> needs_update = true -> 升级到 6-event（含 StopFailure）
+        let cc = ClaudeCodePlugin;
+        write_json_pretty(
+            &cc.config_path(),
+            &json!({
+                "hooks": {
+                    "UserPromptSubmit": [{"matcher": "", "hooks": [{"type": "command", "command": build_hook_cmd(&bin, "claude-code", "start", false)}]}],
+                    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": build_hook_cmd(&bin, "claude-code", "end", false)}]}]
+                }
+            }),
+        )
+        .unwrap();
+        assert!(!cc.is_installed());
+        assert!(cc.status().needs_update);
+        cc.install(&bin).unwrap();
+        assert!(cc.is_installed());
+        assert!(!cc.status().needs_update);
+
+        std::env::remove_var("DARIO_HOME_OVERRIDE");
+    }
 
     #[test]
     fn all_builtin_and_custom_plugins_install_idempotent_and_uninstall_cleanly() {

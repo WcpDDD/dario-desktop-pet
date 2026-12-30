@@ -371,5 +371,165 @@ assert.deepEqual(JSON.parse(offlineRes.stdout.trim()), {});
 assert.ok(elapsed < 500, `离线降级耗时过长: ${elapsed}ms`);
 console.log(`✓ PASS: 桌宠未启动时静默降级 (${elapsed}ms, exit 0, valid {})`);
 
+// ============================================================================
+// 子代理协议 & 异常结束事件专项验证（Claude Code / Codex / Cursor / WorkBuddy）
+// ============================================================================
+
+// 1) Cursor subagentStart (必须输出 {"permission":"allow"}) + subagentStop + stop.status="aborted"
+{
+  const before = received.length;
+  const rStart = await runHook(['--agent', 'cursor', '--event', 'childstart', '--json-ack'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'subagentStart',
+      conversation_id: 'cur-parent-1',
+      generation_id: 'gen-99',
+      subagent_type: 'explore',
+    }),
+  });
+  assert.deepEqual(
+    JSON.parse(rStart.stdout.trim()),
+    { permission: 'allow' },
+    'Cursor subagentStart 必须应答 {"permission":"allow"} 否则会阻塞子代理启动！'
+  );
+  const rStop = await runHook(['--agent', 'cursor', '--event', 'childend', '--json-ack'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'subagentStop',
+      conversation_id: 'cur-parent-1',
+      generation_id: 'gen-99',
+      subagent_type: 'explore',
+    }),
+  });
+  assert.deepEqual(JSON.parse(rStop.stdout.trim()), {});
+  const rAborted = await runHook(['--agent', 'cursor', '--event', 'end', '--json-ack'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'stop',
+      conversation_id: 'cur-parent-1',
+      status: 'aborted',
+    }),
+  });
+  assert.deepEqual(JSON.parse(rAborted.stdout.trim()), {});
+  assert.equal(received.length, before + 3);
+  assert.equal(received[before].event, 'childstart');
+  assert.equal(received[before].sessionId, 'cur-parent-1');
+  assert.equal(received[before].childId, 'explore#gen-99');
+  assert.equal(received[before + 1].event, 'childend');
+  assert.equal(received[before + 1].childId, 'explore#gen-99');
+  assert.equal(received[before + 2].event, 'interrupt');
+  console.log('✓ PASS: Cursor subagentStart ({"permission":"allow"}) / subagentStop / stop.aborted');
+}
+
+// 2) Claude Code SubagentStart / SubagentStop + 子代理普通 Stop 保护 + StopFailure (rate_limit)
+{
+  const before = received.length;
+  await runHook(['--agent', 'claude-code', '--event', 'childstart'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'SubagentStart',
+      session_id: 'cc-parent-2',
+      agent_id: 'cc-sub-a',
+      agent_type: 'Explore',
+      turn_id: 'turn-1',
+    }),
+  });
+  // 普通 Stop 带 agent_id 不得误结束主会话（应静默丢弃不上报）
+  await runHook(['--agent', 'claude-code', '--event', 'end'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'Stop',
+      session_id: 'cc-parent-2',
+      agent_id: 'cc-sub-a',
+    }),
+  });
+  await runHook(['--agent', 'claude-code', '--event', 'childend'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'SubagentStop',
+      session_id: 'cc-parent-2',
+      agent_id: 'cc-sub-a',
+      agent_type: 'Explore',
+      turn_id: 'turn-1',
+    }),
+  });
+  await runHook(['--agent', 'claude-code', '--event', 'failure'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'StopFailure',
+      session_id: 'cc-parent-2',
+      error: 'rate_limit',
+    }),
+  });
+  assert.equal(received.length, before + 3);
+  assert.equal(received[before].event, 'childstart');
+  assert.equal(received[before].childId, 'cc-sub-a');
+  assert.equal(received[before + 1].event, 'childend');
+  assert.equal(received[before + 2].event, 'ratelimit');
+  console.log('✓ PASS: Claude Code SubagentStart/Stop + 子代理 Stop 保护 + StopFailure(rate_limit)');
+}
+
+// 3) Codex SubagentStart / SubagentStop (stdout {}) + Interrupt + CODEX_INTERNAL_ORIGINATOR_OVERRIDE
+{
+  const before = received.length;
+  await runHook(['--agent', 'codex', '--event', 'childstart'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'SubagentStart',
+      session_id: 'cdx-parent-3',
+      agent_id: 'cdx-sub-1',
+      agent_type: 'worker',
+    }),
+  });
+  const rEnd = await runHook(['--agent', 'codex', '--event', 'childend'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'SubagentStop',
+      session_id: 'cdx-parent-3',
+      agent_id: 'cdx-sub-1',
+      agent_type: 'worker',
+    }),
+  });
+  assert.deepEqual(JSON.parse(rEnd.stdout.trim()), {}, 'Codex SubagentStop 应输出 {}');
+  await runHook(['--agent', 'codex', '--event', 'interrupt'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'Interrupt',
+      session_id: 'cdx-parent-3',
+    }),
+    env: { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop' },
+  });
+  assert.equal(received.length, before + 3);
+  assert.equal(received[before].event, 'childstart');
+  assert.equal(received[before + 1].event, 'childend');
+  assert.equal(received[before + 2].event, 'interrupt');
+  assert.equal(received[before + 2].focusTarget.bundleId, 'com.openai.codex');
+  console.log('✓ PASS: Codex SubagentStart/Stop + Interrupt + Codex Desktop 识别');
+}
+
+// 4) WorkBuddy SubagentStart / SubagentStop + 子代理普通 Stop 保护
+{
+  const before = received.length;
+  await runHook(['--agent', 'workbuddy', '--event', 'childstart'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'SubagentStart',
+      session_id: 'wb-parent-4',
+      agent_id: 'wb-sub-1',
+      agent_type: 'code-reviewer',
+    }),
+  });
+  await runHook(['--agent', 'workbuddy', '--event', 'end'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'Stop',
+      session_id: 'wb-parent-4',
+      agent_id: 'wb-sub-1',
+    }),
+  });
+  await runHook(['--agent', 'workbuddy', '--event', 'childend'], {
+    stdin: JSON.stringify({
+      hook_event_name: 'SubagentStop',
+      session_id: 'wb-parent-4',
+      agent_id: 'wb-sub-1',
+      agent_type: 'code-reviewer',
+    }),
+  });
+  assert.equal(received.length, before + 2);
+  assert.equal(received[before].event, 'childstart');
+  assert.equal(received[before].sessionId, 'wb-parent-4');
+  assert.equal(received[before].childId, 'wb-sub-1');
+  assert.equal(received[before + 1].event, 'childend');
+  console.log('✓ PASS: WorkBuddy SubagentStart/Stop + 子代理 Stop 保护');
+}
+
 server.close();
-console.log('\n🎉 全部 7 大主流 Agent 插件协议 + 内置终端识别 + 离线降级测试 100% 通过！');
+console.log('\n🎉 全部主流 Agent 插件协议 + 子代理/异常事件 + 离线降级测试 100% 通过！');
