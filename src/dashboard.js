@@ -119,6 +119,17 @@ async function refreshPlugins() {
       </div>
       <p class="plugin-desc">${p.description}</p>
       <div class="plugin-path">配置：<code>${p.configPath}</code></div>
+      <div class="plugin-feeder-row">
+        <label class="feeder-label">🎭 投喂角色</label>
+        <select class="feeder-select" data-feeder-select="${p.id}">
+          <option value="none" ${p.feederPreset === 'none' ? 'selected' : ''}>默认飞入</option>
+          <option value="dafeiyu" ${p.feederPreset === 'dafeiyu' ? 'selected' : ''}>🐟 大肥鱼</option>
+          <option value="dafeilong" ${p.feederPreset === 'dafeilong' ? 'selected' : ''}>🐉 大肥龙</option>
+          <option value="button-dragon" ${p.feederPreset === 'button-dragon' ? 'selected' : ''}>🔴 按钮龙</option>
+          ${p.hasCustomFeeder ? `<option value="custom" ${p.feederPreset === 'custom' ? 'selected' : ''}>🎨 自定义角色</option>` : ''}
+        </select>
+        ${p.feederPreset && p.feederPreset !== 'none' ? `<button class="btn btn-sm" data-test-feeder="${p.id}" title="在桌宠上试播一次该 Agent 的投喂对齐效果">▶ 试播</button>` : ''}
+      </div>
       <div class="plugin-actions">
         ${
           p.installed
@@ -156,6 +167,33 @@ async function refreshPlugins() {
 
     card.querySelector('[data-reveal]')?.addEventListener('click', () => {
       invoke('reveal_plugin_config', { pluginId: p.id }).catch((e) => showStatus(String(e), true));
+    });
+
+    card.querySelector('[data-feeder-select]')?.addEventListener('change', async (ev) => {
+      const preset = ev.target.value;
+      try {
+        await invoke('set_agent_feeder_override', { agentId: p.id, feederPreset: preset });
+        const presetNames = {
+          none: '默认飞入',
+          dafeiyu: '大肥鱼',
+          dafeilong: '大肥龙',
+          'button-dragon': '按钮龙',
+          custom: '自定义角色',
+        };
+        showStatus(`✓ 已将 ${p.name} 的投喂角色切换为 ${presetNames[preset] || preset}`);
+        await refreshPlugins();
+      } catch (err) {
+        showStatus(`切换投喂角色失败：${err}`, true);
+      }
+    });
+
+    card.querySelector('[data-test-feeder]')?.addEventListener('click', async () => {
+      try {
+        await invoke('trigger_agent_feeder_test', { agentId: p.id });
+        showStatus(`🎭 正在桌面试播 ${p.name} 的投喂对齐演出！`);
+      } catch (err) {
+        showStatus(`试播失败：${err}`, true);
+      }
     });
 
     card.querySelector('[data-inspect]')?.addEventListener('click', async () => {
@@ -453,6 +491,10 @@ document.getElementById('btn-show-guide')?.addEventListener('click', () => {
 });
 
 // 批量 Hook 控制
+document.getElementById('btn-open-agents-dir')?.addEventListener('click', async () => {
+  const dir = await invoke('open_agents_dir').catch(() => '~/.dario-pet/agents');
+  showStatus(`📂 已打开 Agent 扩展目录：${dir}`);
+});
 document.getElementById('btn-refresh-plugins').addEventListener('click', async () => {
   await refreshPlugins();
   showStatus('✓ 已重新扫描本机 Agent');

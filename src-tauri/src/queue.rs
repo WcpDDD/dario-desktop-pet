@@ -1,5 +1,6 @@
+use crate::agent_contract::resolve_effective_visual;
 use crate::models::{
-    agent_visual_meta, ChildTask, HookEventKind, HookPayload, PopOrder, QueueSnapshot, TaskItem,
+    ChildTask, HookEventKind, HookPayload, PopOrder, QueueSnapshot, TaskItem,
 };
 use chrono::Utc;
 use std::collections::VecDeque;
@@ -59,7 +60,7 @@ impl QueueManager {
                 }
             }
         }
-        format!("{} 会话", agent_visual_meta(&payload.agent).short)
+        format!("{} 会话", resolve_effective_visual(&payload.agent).short)
     }
 
     /// 子代理仅归属仍在运行的精确父会话；终态优先，晚到的 start 不能复活已结束的子代理
@@ -172,7 +173,7 @@ impl QueueManager {
             return QueueAction::Updated(existing.clone());
         }
 
-        let visual = agent_visual_meta(&payload.agent);
+        let visual = resolve_effective_visual(&payload.agent);
         let item = TaskItem {
             end_reason: None,
             children: Vec::new(),
@@ -249,7 +250,7 @@ impl QueueManager {
                     turn_id: payload.turn_id.clone(),
                     id: Uuid::new_v4().to_string(),
                     agent: payload.agent.clone(),
-                    visual: agent_visual_meta(&payload.agent),
+                    visual: resolve_effective_visual(&payload.agent),
                     session_id: sid.unwrap_or("replay").to_string(),
                     title: Self::normalize_title(&payload),
                     cwd: payload.cwd.clone(),
@@ -268,7 +269,7 @@ impl QueueManager {
                     turn_id: payload.turn_id.clone(),
                     id: Uuid::new_v4().to_string(),
                     agent: payload.agent.clone(),
-                    visual: agent_visual_meta(&payload.agent),
+                    visual: resolve_effective_visual(&payload.agent),
                     session_id: sid.unwrap_or("unmatched").to_string(),
                     title: Self::normalize_title(&payload),
                     cwd: payload.cwd.clone(),
@@ -280,7 +281,7 @@ impl QueueManager {
                 return QueueAction::Ignored(dummy);
             }
             // 某些只支持 end notify 的 Agent（如旧版 Codex notify）：直接构造完成项，确保不漏单
-            let visual = agent_visual_meta(&payload.agent);
+            let visual = resolve_effective_visual(&payload.agent);
             let session_id = payload
                 .session_id
                 .clone()

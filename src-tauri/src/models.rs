@@ -1,8 +1,12 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const DEFAULT_PORT: u16 = 47821;
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+J";
+
+#[cfg(test)]
+pub static TEST_HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 返回用户 Home 目录（测试时可通过 DARIO_HOME_OVERRIDE 隔离，绝不污染真实配置）
 pub fn resolve_home_dir() -> PathBuf {
@@ -35,6 +39,10 @@ pub fn dario_hook_bin_path() -> PathBuf {
 
 pub fn dario_custom_plugins_dir() -> PathBuf {
     dario_data_dir().join("plugins")
+}
+
+pub fn dario_agents_dir() -> PathBuf {
+    dario_data_dir().join("agents")
 }
 
 pub fn dario_runtime_port_path() -> PathBuf {
@@ -279,6 +287,13 @@ fn default_task_flow_mode() -> String {
     "normal".to_string()
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUserOverride {
+    #[serde(default)]
+    pub feeder_preset: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -312,6 +327,9 @@ pub struct AppSettings {
     /// 任务进出模式：normal(嘴进屁股出) / reverse(屁股进嘴吐出) / logo_loop(屁股进屁股出) / chaos(混沌随机)
     #[serde(default = "default_task_flow_mode")]
     pub task_flow_mode: String,
+    /// 每个 Agent 的 UI 级轻量覆写（如切换投喂角色 none / dafeiyu / custom），优先级高于内置与目录扩展包
+    #[serde(default)]
+    pub agent_overrides: HashMap<String, AgentUserOverride>,
     pub port: u16,
 }
 
@@ -365,6 +383,7 @@ impl Default for AppSettings {
             overload_cooldown_sec: 14,
             bandaid_enabled: true,
             task_flow_mode: "normal".to_string(),
+            agent_overrides: HashMap::new(),
             port: DEFAULT_PORT,
         }
     }
@@ -383,6 +402,12 @@ pub struct AgentPluginStatus {
     pub source: String, // "builtin" | "custom"
     pub visual: AgentVisualMeta,
     pub hook_events: Vec<String>,
+    #[serde(default)]
+    pub feeder_preset: String,
+    #[serde(default)]
+    pub has_custom_feeder: bool,
+    #[serde(default)]
+    pub override_source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

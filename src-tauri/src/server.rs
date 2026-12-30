@@ -22,6 +22,7 @@ pub fn build_router(cb: Arc<dyn ServerCallbacks>) -> Router {
         .route("/api/hook", post(post_hook))
         .route("/api/pop", post(post_pop))
         .route("/api/skins/:skin_id/:file_name", get(get_skin_asset))
+        .route("/api/agents/:agent_id/:file_name", get(get_agent_asset))
         .route("/api/taiko/:folder/:file_name", get(get_taiko_asset))
         .with_state(cb)
 }
@@ -82,6 +83,29 @@ async fn get_skin_asset(
         )
             .into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "failed to read skin asset").into_response(),
+    }
+}
+
+/// 为 WebView 提供本地 `~/.dario-pet/agents/<agent_id>/<file>` 自定义投喂角色贴图的安全只读静态服务
+async fn get_agent_asset(
+    AxumPath((agent_id, file_name)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    let Some((full_path, mime)) = crate::agent_contract::resolve_agent_asset(&agent_id, &file_name)
+    else {
+        return (StatusCode::NOT_FOUND, "agent asset not found").into_response();
+    };
+    match tokio::fs::read(&full_path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "failed to read agent asset").into_response(),
     }
 }
 

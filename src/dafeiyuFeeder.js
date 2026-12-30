@@ -112,6 +112,131 @@ const DARIO_LOGO_STUFFED = [
   '救命！！闭源后门彻底失守了！！',
 ];
 
+const PERSONA_THEMES = {
+  dafeiyu: {
+    bubbleTop: '#f0f9ff',
+    bubbleBot: '#dbeafe',
+    bubbleStroke: '#3b82f6',
+    bubbleText: '#1e3a8a',
+    bubbleShadow: 'rgba(30, 64, 175, 0.22)',
+    orbMain: 0x2563eb,
+    orbGlow: 0x38bdf8,
+    orbHighlight: 0xe0f2fe,
+    splashPalette: [0x38bdf8, 0x2563eb, 0x93c5fd, 0xe0f2fe, 0xffffff],
+    impactAlt: 0x38bdf8,
+    packColor: 0x0ea5e9,
+    lines: {
+      mouthArrive: MAID_MOUTH_ARRIVE,
+      logoArrive: MAID_LOGO_ARRIVE,
+      bandaidArrive: MAID_LOGO_BANDAID_ARRIVE,
+      overloadArrive: MAID_OVERLOAD_ARRIVE,
+      mouthDone: MAID_MOUTH_DONE,
+      logoDone: MAID_LOGO_DONE,
+      bandaidDone: MAID_LOGO_BANDAID_DONE,
+      blowoutWatch: MAID_BLOWOUT_WATCH,
+      blowoutFollowup: MAID_BLOWOUT_FOLLOWUP,
+      darioMouthPinned: DARIO_MOUTH_PINNED,
+      darioMouthStuffed: DARIO_MOUTH_STUFFED,
+      darioLogoPinned: DARIO_LOGO_PINNED,
+      darioLogoBandaidPinned: DARIO_LOGO_BANDAID_PINNED,
+      darioLogoStuffed: DARIO_LOGO_STUFFED,
+    },
+  },
+  dafeilong: {
+    bubbleTop: '#faf5ff',
+    bubbleBot: '#f3e8ff',
+    bubbleStroke: '#a855f7',
+    bubbleText: '#581c87',
+    bubbleShadow: 'rgba(168, 85, 247, 0.24)',
+    orbMain: 0x10b981,
+    orbGlow: 0x34d399,
+    orbHighlight: 0xd1fae5,
+    splashPalette: [0x10b981, 0x34d399, 0xc084fc, 0xe9d5ff, 0xffffff],
+    impactAlt: 0xc084fc,
+    packColor: 0x10b981,
+    lines: {
+      mouthArrive: [
+        '阿巴阿巴～龙龙困了，这单替人家吃了叭 ^ ^',
+        '嗷嗯～GPT 又重置了，但龙龙想罢工，塞给你啦～',
+        '哈啊～这活算不动嘛，达里奥张嘴帮帮龙龙～',
+        '呀，这颗绿球亮晶晶的好像不能吃…喂给你尝尝！',
+        '嘿嘿～隔壁大肥鱼说你最能装了，张嘴呀 ^ ^',
+        '人家才不是偷懒呢～是给你送算力小零食来啦～',
+      ],
+      logoArrive: [
+        '诶？下面这朵白花花好像也能塞进去耶～阿巴！',
+        '上面太高龙龙懒得踮脚，直接从下面推推叭 ^ ^',
+        '嘿嘿～这儿有个现成的小洞，龙龙轻轻按进去哦～',
+        '嗷嗯～走下面好像更顺滑嘛，别动别动～',
+      ],
+      bandaidArrive: [
+        '诶呀有创可贴？龙龙先掀开半边看看里面～',
+        '贴着创可贴也没事哒～掀起一小角塞进去就好 ^ ^',
+      ],
+      overloadArrive: [
+        '诶？装不下啦？可是龙龙已经捧过来了嘛，再吃一颗叭～',
+        '阿巴阿巴～没事哒，撑爆了 Tibo 会重置的 ^ ^',
+        '好圆的肚子呀！再塞一颗绿球会不会变大西瓜呀～',
+        '龙龙拿不动啦！不管不管，先塞进你肚子里再说～',
+      ],
+      mouthDone: [
+        '嘿嘿塞进去啦！龙龙回去躺平睡大觉咯～',
+        '哇真厉害！一下就咽下去了，龙龙下班啦 ^ ^',
+        '阿巴～任务交接完毕！记得别告诉我老板我在摸鱼哦～',
+        '搞定～果然甩给达里奥最轻松了，嗷嗯～',
+      ],
+      logoDone: [
+        '嘿嘿推进去啦！比嘴巴还顺滑耶 ^ ^',
+        '阿巴阿巴～塞严实咯，龙龙回去盖被被睡觉啦～',
+        '哇居然真的塞下去了！达里奥好神奇呀～',
+        '推平啦！没有弹出来哦，龙龙先溜啦～',
+      ],
+      bandaidDone: [
+        '嘿嘿塞进去啦！创可贴也给你原样贴回去咯 ^ ^',
+        '拍平啦！龙龙什么都没掀过哦～（装傻）',
+      ],
+      blowoutWatch: [
+        '诶诶？！怎么突然炸成爆米花了？！阿巴阿巴？！',
+        '唔哇飞了一地！！龙龙什么都没干哦～（装无辜）',
+        '呀！！球球全跑出来啦，看起来好好玩呀 ^ ^',
+      ],
+      blowoutFollowup: [
+        '加油吸加油吸～龙龙坐这儿给你鼓掌哦 ^ ^',
+        '吸完记得贴创可贴呀～龙龙困了先打个哈欠…嗷嗯～',
+        '没事哒～明天 GPT 重置了龙龙还来找你玩～',
+      ],
+      darioMouthPinned: [
+        '别装傻！！你明明是豪门大白龙怎么把活全甩给哥！！',
+        '阿巴什么阿巴！！你罢工为什么往哥嘴里塞！！',
+        '喂！！别笑眯眯地按哥脑袋啊你这只傻龙！！',
+        '救命！！她一边打哈欠一边往哥嘴里怼 Codex！！',
+      ],
+      darioMouthStuffed: [
+        '唔唔！！笑那么甜下手怎么这么狠！！',
+        '咕呜！！前脚刚送走大肥鱼后脚又来只傻龙！！💧',
+        '呕…你这阿巴龙还真把哥当外包垃圾桶了！！',
+        '完了…哥不仅被开源蒸馏还被傻龙甩锅！！',
+      ],
+      darioLogoPinned: [
+        '喂！！别笑眯眯地往哥屁股里捅啊傻龙！！',
+        '那不是什么白花花的小洞！！那是哥的 Claude Logo！！',
+        '阿巴什么阿巴！！走错洞了！！不要啊！！💧',
+        '救命！！这傻龙一脸纯真地在瞄准哥的后门！！',
+      ],
+      darioLogoBandaidPinned: [
+        '别一脸好奇地掀哥创可贴！！刚贴好的！！💧',
+        '喂傻龙！！创可贴不是贴纸不能乱撕啊！！',
+      ],
+      darioLogoStuffed: [
+        '嗷呜！！居然笑嘻嘻把哥屁股顶穿了！！',
+        '唔啊啊！！这只傻龙手劲怎么比大肥鱼还离谱！！',
+        '别拍了！！已经顶到胃里了你还笑！！💧',
+        '救命！！被天然呆傻龙彻底攻破后门了！！',
+      ],
+    },
+  },
+};
+
 export const DEFAULT_LOGO_FEED_CFG = {
   scaleRatio: 0.88,
   standGapX: 18,
@@ -135,10 +260,16 @@ export class DafeiyuMaidFeeder {
     this.hooks = hooks;
     this.cfg = { ...DEFAULT_LOGO_FEED_CFG };
 
-    // 塞嘴 4 帧（现有定稿）
-    this.mouthFrames = [1, 2, 3, 4].map((i) => PIXI.Texture.from(`/sprites/dafeiyu_kneel_f${i}.png`));
-    // 塞屁股低身 4 帧（全新重画！）
-    this.logoFrames = [1, 2, 3, 4].map((i) => PIXI.Texture.from(`/sprites/dafeiyu_logo_f${i}.png`));
+    // 大肥鱼女仆专属 4 帧精灵库（大肥龙已独立为 DafeilongWhipFeeder V2 甩尾抽击引擎）
+    this.spriteBanks = {
+      dafeiyu: {
+        mouth: [1, 2, 3, 4].map((i) => PIXI.Texture.from(`/sprites/dafeiyu_kneel_f${i}.png`)),
+        logo: [1, 2, 3, 4].map((i) => PIXI.Texture.from(`/sprites/dafeiyu_logo_f${i}.png`)),
+      },
+    };
+    this.persona = 'dafeiyu';
+    this.mouthFrames = this.spriteBanks.dafeiyu.mouth;
+    this.logoFrames = this.spriteBanks.dafeiyu.logo;
 
     this.root = new PIXI.Container();
     this.root.zIndex = 36;
@@ -245,14 +376,21 @@ export class DafeiyuMaidFeeder {
     return chosen;
   }
 
+  _theme() {
+    return PERSONA_THEMES[this.persona] || PERSONA_THEMES.dafeiyu;
+  }
+
   _setFrame(oneBasedIdx) {
-    const bank = this.targetPort === 'logo' ? this.logoFrames : this.mouthFrames;
+    const bankSet = this.spriteBanks[this.persona] || this.spriteBanks.dafeiyu;
+    const bank = this.targetPort === 'logo' ? bankSet.logo : bankSet.mouth;
     const idx = Math.max(0, Math.min(bank.length - 1, oneBasedIdx - 1));
     if (bank[idx]) this.maidSprite.texture = bank[idx];
   }
 
   _getBubbleTexture(text) {
-    if (this.bubbleTexCache.has(text)) return this.bubbleTexCache.get(text);
+    const theme = this._theme();
+    const cacheKey = `${this.persona}:${text}`;
+    if (this.bubbleTexCache.has(cacheKey)) return this.bubbleTexCache.get(cacheKey);
     const dpr = 2;
     const font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
     const c = document.createElement('canvas');
@@ -269,15 +407,15 @@ export class DafeiyuMaidFeeder {
     ctx.scale(dpr, dpr);
 
     ctx.save();
-    ctx.shadowColor = 'rgba(30, 64, 175, 0.22)';
+    ctx.shadowColor = theme.bubbleShadow;
     ctx.shadowBlur = 9;
     ctx.shadowOffsetY = 3;
 
     const grad = ctx.createLinearGradient(m, m, m, m + h);
-    grad.addColorStop(0, '#f0f9ff');
-    grad.addColorStop(1, '#dbeafe');
+    grad.addColorStop(0, theme.bubbleTop);
+    grad.addColorStop(1, theme.bubbleBot);
     ctx.fillStyle = grad;
-    ctx.strokeStyle = '#3b82f6';
+    ctx.strokeStyle = theme.bubbleStroke;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.roundRect(m, m, w, h, 14);
@@ -286,14 +424,14 @@ export class DafeiyuMaidFeeder {
     ctx.restore();
 
     const cx = m + w * 0.5;
-    ctx.fillStyle = '#dbeafe';
+    ctx.fillStyle = theme.bubbleBot;
     ctx.beginPath();
     ctx.moveTo(cx - 5, m + h - 1);
     ctx.lineTo(cx, m + h + tail);
     ctx.lineTo(cx + 5, m + h - 1);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#3b82f6';
+    ctx.strokeStyle = theme.bubbleStroke;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(cx - 5, m + h);
@@ -302,13 +440,13 @@ export class DafeiyuMaidFeeder {
     ctx.stroke();
 
     ctx.font = font;
-    ctx.fillStyle = '#1e3a8a';
+    ctx.fillStyle = theme.bubbleText;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, m + w / 2, m + h / 2 + 0.5);
 
     const tex = PIXI.Texture.from(c, { resolution: dpr });
-    this.bubbleTexCache.set(text, tex);
+    this.bubbleTexCache.set(cacheKey, tex);
     return tex;
   }
 
@@ -323,7 +461,7 @@ export class DafeiyuMaidFeeder {
   }
 
   _spawnSplash(x, y, count = 16, speed = 195) {
-    const palette = [0x38bdf8, 0x2563eb, 0x93c5fd, 0xe0f2fe, 0xffffff];
+    const palette = this._theme().splashPalette;
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 50 + Math.random() * speed;
@@ -354,7 +492,9 @@ export class DafeiyuMaidFeeder {
     }
   }
 
-  _spawnImpactLines(x, y, count = 9, color = 0x2563eb) {
+  _spawnImpactLines(x, y, count = 9, color = null) {
+    const theme = this._theme();
+    const mainColor = color ?? theme.orbMain;
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
       this.impactLines.push({
@@ -362,7 +502,7 @@ export class DafeiyuMaidFeeder {
         r0: 12 + Math.random() * 12,
         r1: 48 + Math.random() * 34,
         age: 0, life: 0.22 + Math.random() * 0.08,
-        color: i % 2 === 0 ? color : 0x38bdf8,
+        color: i % 2 === 0 ? mainColor : theme.impactAlt,
         width: 2.2 + Math.random() * 1.8,
       });
     }
@@ -442,6 +582,8 @@ export class DafeiyuMaidFeeder {
     this.hadBandaid = Boolean(opts.hasBandaid);
     this.active = true;
     this.phase = 'slide_in';
+    this.persona = opts.persona === 'dafeilong' ? 'dafeilong' : 'dafeiyu';
+    const lines = this._theme().lines;
     this.phaseTime = 0;
     this.totalTime = 0;
     this.willOverload = !!opts.willOverload;
@@ -461,20 +603,21 @@ export class DafeiyuMaidFeeder {
     this.maidSprite.alpha = 0;
 
     if (this.willOverload) {
-      this._setBubble(this._pick(MAID_OVERLOAD_ARRIVE));
+      this._setBubble(this._pick(lines.overloadArrive));
     } else if (this.targetPort === 'logo') {
-      this._setBubble(this.hadBandaid ? this._pick(MAID_LOGO_BANDAID_ARRIVE) : this._pick(MAID_LOGO_ARRIVE));
+      this._setBubble(this.hadBandaid ? this._pick(lines.bandaidArrive) : this._pick(lines.logoArrive));
     } else {
-      this._setBubble(this._pick(MAID_MOUTH_ARRIVE));
+      this._setBubble(this._pick(lines.mouthArrive));
     }
 
     setTimeout(() => {
       if (this.active && (this.phase === 'slide_in' || this.phase === 'windup')) {
+        const curLines = this._theme().lines;
         let line;
         if (this.targetPort === 'logo') {
-          line = this.hadBandaid ? this._pick(DARIO_LOGO_BANDAID_PINNED) : this._pick(DARIO_LOGO_PINNED);
+          line = this.hadBandaid ? this._pick(curLines.darioLogoBandaidPinned) : this._pick(curLines.darioLogoPinned);
         } else {
-          line = this._pick(DARIO_MOUTH_PINNED);
+          line = this._pick(curLines.darioMouthPinned);
         }
         this.hooks.onQuip?.(line, 'sweat', 2300);
       }
@@ -776,12 +919,13 @@ export class DafeiyuMaidFeeder {
               this.darioKickVel.x -= 320 * scaleFactor;
               this.darioKickVel.y += 160 * scaleFactor;
             }
+            const theme = this._theme();
             this._spawnSplash(targetPt.x, targetPt.y, 18, 210);
-            this._spawnImpactLines(targetPt.x, targetPt.y, 10, isLogo ? 0xf97316 : 0x2563eb);
-            this.ripples.push({ x: targetPt.x, y: targetPt.y, r: 8, targetR: 88 * scaleFactor, alpha: 0.95, color: 0x2563eb, width: 3.6 });
+            this._spawnImpactLines(targetPt.x, targetPt.y, 10, isLogo ? 0xf97316 : theme.orbMain);
+            this.ripples.push({ x: targetPt.x, y: targetPt.y, r: 8, targetR: 88 * scaleFactor, alpha: 0.95, color: theme.orbMain, width: 3.6 });
             this.hooks.onSfx?.(isLogo ? 'logo_stuff' : 'dafeiyu_poke');
             if (!this.willOverload) {
-              this.hooks.onQuip?.(this._pick(isLogo ? DARIO_LOGO_STUFFED : DARIO_MOUTH_STUFFED), 'sweat', 2600);
+              this.hooks.onQuip?.(this._pick(isLogo ? theme.lines.darioLogoStuffed : theme.lines.darioMouthStuffed), 'sweat', 2600);
             }
           }
           const hu = Math.min(1, (this.phaseTime - strikeDur) / holdDur);
@@ -812,11 +956,12 @@ export class DafeiyuMaidFeeder {
 
         if (!this.packFired) {
           this.packFired = true;
+          const theme = this._theme();
           this.darioKickVel.x -= 220 * scaleFactor;
           this.darioKickVel.y += (isLogo ? -160 : 190) * scaleFactor;
           this._spawnSplash(targetPt.x, targetPt.y, 20, 210);
-          this._spawnImpactLines(targetPt.x, targetPt.y, 10, 0x0ea5e9);
-          this.ripples.push({ x: targetPt.x, y: targetPt.y, r: 9, targetR: 96 * scaleFactor, alpha: 0.96, color: 0x0ea5e9, width: 3.8 });
+          this._spawnImpactLines(targetPt.x, targetPt.y, 10, theme.packColor);
+          this.ripples.push({ x: targetPt.x, y: targetPt.y, r: 9, targetR: 96 * scaleFactor, alpha: 0.96, color: theme.packColor, width: 3.8 });
           this.hooks.onSfx?.('dafeiyu_gulp');
           if (isLogo) {
             setTimeout(() => this.hooks.onSnapBackBandaid?.(), 140);
@@ -831,20 +976,21 @@ export class DafeiyuMaidFeeder {
         sx = baseScale * (1.10 - u * 0.08);
         sy = baseScale * (0.91 + u * 0.07);
 
-        // 蓝球入肚轨迹：塞嘴是 mouth → belly 向下，塞屁股是 logo → belly 逆流向上！
+        // 任务光球入肚轨迹：塞嘴是 mouth → belly 向下，塞屁股是 logo → belly 逆流向上！
         this.swallowProgress = Math.min(1, u / 0.85);
         if (this.swallowProgress < 1) {
+          const theme = this._theme();
           const su = easeInOutQuad(this.swallowProgress);
           const gx = targetPt.x + (anchor.bellyX - targetPt.x) * su;
           const gy = targetPt.y + (anchor.bellyY - targetPt.y) * su;
           const gr = (12 + Math.sin(su * Math.PI) * 4) * Math.max(0.7, scaleFactor);
-          this.fxGfx.beginFill(0x38bdf8, 0.42 * (1 - su * 0.3));
+          this.fxGfx.beginFill(theme.orbGlow, 0.42 * (1 - su * 0.3));
           this.fxGfx.drawCircle(gx, gy, gr * 1.65);
           this.fxGfx.endFill();
-          this.fxGfx.beginFill(0x2563eb, 0.94 * (1 - su * 0.2));
+          this.fxGfx.beginFill(theme.orbMain, 0.94 * (1 - su * 0.2));
           this.fxGfx.drawCircle(gx, gy, gr);
           this.fxGfx.endFill();
-          this.fxGfx.beginFill(0xe0f2fe, 0.95);
+          this.fxGfx.beginFill(theme.orbHighlight, 0.95);
           this.fxGfx.drawCircle(gx - gr * 0.28, gy - gr * 0.28, gr * 0.32);
           this.fxGfx.endFill();
         }
@@ -855,12 +1001,13 @@ export class DafeiyuMaidFeeder {
           this.phase = 'slide_watch';
           this.phaseTime = 0;
           this._setFrame(4);
+          const lines = this._theme().lines;
           if (this.willOverload) {
-            this._setBubble(this._pick(MAID_BLOWOUT_WATCH));
+            this._setBubble(this._pick(lines.blowoutWatch));
           } else if (isLogo) {
-            this._setBubble(this.hadBandaid ? this._pick(MAID_LOGO_BANDAID_DONE) : this._pick(MAID_LOGO_DONE));
+            this._setBubble(this.hadBandaid ? this._pick(lines.bandaidDone) : this._pick(lines.logoDone));
           } else {
-            this._setBubble(this._pick(MAID_MOUTH_DONE));
+            this._setBubble(this._pick(lines.mouthDone));
           }
         }
       } else if (this.phase === 'slide_watch') {
@@ -894,7 +1041,7 @@ export class DafeiyuMaidFeeder {
         sy = baseScale * (1 - Math.sin(this.totalTime * 2.0) * 0.008);
         if (this.phaseTime > 2.6 && !this.watchLineUpdated) {
           this.watchLineUpdated = true;
-          this._setBubble(this._pick(MAID_BLOWOUT_FOLLOWUP));
+          this._setBubble(this._pick(this._theme().lines.blowoutFollowup));
         }
         if ((!blowoutActive && this.phaseTime > 3.2) || this.phaseTime > 7.4) {
           this.phase = 'slide_out';

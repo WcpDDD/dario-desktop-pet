@@ -2,6 +2,9 @@ import * as PIXI from 'pixi.js';
 import { DarioSkinManager } from './christmasOutfit.js';
 import { OverloadBlowoutDirector } from './overloadBlowout.js';
 import { DafeiyuMaidFeeder } from './dafeiyuFeeder.js';
+import { DafeilongWhipFeeder } from './dafeilongFeeder.js';
+import { CustomFeederRunner } from './customFeeder.js';
+import { FeedQueueDirector, resolveFeederForTask } from './feederAlign.js';
 
 /**
  * 达里奥桌面宠物专属 Live2D 动画渲染引擎（方案 A 定稿版）
@@ -73,11 +76,41 @@ export class DarioPetRenderer {
       onPeelBandaid: (holdSec) => this.blowout.triggerBandaidPeel(holdSec),
       onSnapBackBandaid: () => this.blowout.snapBackBandaid(),
     });
+    this.dafeilong = new DafeilongWhipFeeder(this.container, {
+      onQuip: (text, style, dur) => this.hooks.onQuip?.(text, style, dur),
+      onSfx: (kind) => this.hooks.onSfx?.(kind),
+      onPeelBandaid: (holdSec) => this.blowout.triggerBandaidPeel(holdSec),
+      onSnapBackBandaid: () => this.blowout.snapBackBandaid(),
+    });
+    this.buttonDragon = null;
+    this.customFeeder = new CustomFeederRunner(this.container, {
+      onDarioQuip: (text, style, dur) => this.hooks.onQuip?.(text, style, dur),
+      onSfx: (kind) => this.hooks.onSfx?.(kind),
+      onPeelBandaid: (holdSec) => this.blowout.triggerBandaidPeel(holdSec),
+      onSnapBandaid: () => this.blowout.snapBackBandaid(),
+    });
+    this.agentProfiles = [];
     this.taskFlowMode = 'normal'; // 'normal' | 'reverse' | 'logo_loop' | 'chaos'
-    this._pendingDshIds = new Set();
+    this._lastLandmarks = null;
+    this.feedDirector = new FeedQueueDirector({
+      isBusy: () => Boolean(this.dafeiyu.active || this.dafeilong.active || this.buttonDragon?.active || this.customFeeder.active),
+      isBlowoutActive: () => Boolean(this.blowout.active),
+      startJob: (job) => this._launchVisitorFeed(job),
+      cancelActiveIfTaskId: (deadId) => {
+        if (this.dafeilong.active && this.dafeilong.taskId === deadId) {
+          this.dafeilong.reset();
+        }
+        if (this.buttonDragon?.active && this.buttonDragon.carryingTask?.(deadId)) {
+          this.buttonDragon.stop();
+        }
+        if (this.customFeeder.active && this.customFeeder.taskId === deadId) {
+          this.customFeeder.reset();
+        }
+      },
+    });
     const origCheckAuto = this.blowout.checkAutoTrigger.bind(this.blowout);
     this.blowout.checkAutoTrigger = (runningTasks, landmarks) => {
-      if (this._pendingDshIds.size > 0) return false;
+      if (this.feedDirector.carryingIds.size > 0) return false;
       return origCheckAuto(runningTasks, landmarks);
     };
 
@@ -549,18 +582,103 @@ export class DarioPetRenderer {
     return 'logo';
   }
 
-  onTaskStart(task, landmarks, opts = {}) {
-    const entryPort = opts.entryPort || this.resolveEntryPort();
-    if (task && task.agent === 'dsh' && this.dafeiyu) {
-      this._pendingDshIds.add(task.id);
-      const prevLen = this._lastRawQueues?.running?.length || 0;
-      const willOverload = this.blowout.enabled && prevLen + 1 >= this.blowout.threshold;
+  setAgentProfiles(profiles) {
+    this.agentProfiles = Array.isArray(profiles) ? profiles : [];
+  }
+
+  attachButtonDragon(ctrl) {
+    this.buttonDragon = ctrl || null;
+  }
+
+  isVisitorActive() {
+    return Boolean(this.dafeiyu?.active || this.dafeilong?.active || this.buttonDragon?.active || this.customFeeder?.active);
+  }
+
+  getVisitorHeadAvoidRect() {
+    if (this.dafeiyu?.active) return this.dafeiyu.getHeadAvoidRect();
+    if (this.dafeilong?.active) return this.dafeilong.getHeadAvoidRect();
+    if (this.buttonDragon?.active) return this.buttonDragon.getHeadAvoidRect();
+    if (this.customFeeder?.active) return this.customFeeder.getHeadAvoidRect();
+    return null;
+  }
+
+  setVisitorDarioBubbleRect(rect) {
+    this.dafeiyu?.setDarioBubbleRect(rect);
+    this.dafeilong?.setDarioBubbleRect(rect);
+    this.customFeeder?.setDarioBubbleRect(rect);
+  }
+
+  getVisitorSquash() {
+    if (this.dafeiyu?.active) return this.dafeiyu.darioSquash;
+    if (this.dafeilong?.active) return this.dafeilong.darioSquash;
+    if (this.customFeeder?.active) return this.customFeeder.darioSquash;
+    return { sx: 1, sy: 1, dy: 0 };
+  }
+
+  _launchVisitorFeed(job) {
+    const { task, entryPort, resolved } = job;
+    const landmarks = this._lastLandmarks;
+    if (!landmarks) {
+      this.feedDirector.markSwallowed(task.id);
+      this.feedDirector.onVisitorIdle();
+      return;
+    }
+    const servedNow = this.feedDirector.served(this._lastRawQueues?.running || []);
+    const willOverload = this.blowout.enabled && servedNow.length + 1 >= this.blowout.threshold;
+    const rippleHex = parseInt(String(task?.visual?.hex || '#2563eb').replace('#', ''), 16) || 0x2563eb;
+
+    const onSwallowed = () => {
+      this.feedDirector.markSwallowed(task.id);
+      this.bellyJiggleVel += entryPort === 'logo' ? 10.5 : 8.5;
+      this.ripples.push({
+        x: landmarks.belly.x,
+        y: landmarks.belly.y,
+        r: 10,
+        targetR: landmarks.belly.rx * 0.95,
+        alpha: 0.85,
+        color: rippleHex,
+        width: 3.0,
+        inward: false,
+      });
+      if (willOverload && this._lastRawQueues) {
+        setTimeout(() => {
+          this.blowout.checkAutoTrigger(
+            this.feedDirector.served(this._lastRawQueues.running),
+            landmarks
+          );
+        }, 180);
+      }
+    };
+
+    if (resolved.preset === 'dafeiyu' && this.dafeiyu) {
       this.dafeiyu.trigger(task, landmarks, {
+        persona: 'dafeiyu',
         targetPort: entryPort,
         hasBandaid: this.blowout.hasVisibleBandaid(),
         willOverload,
+        onSwallowed,
+      });
+      return;
+    }
+
+    if (resolved.preset === 'dafeilong' && this.dafeilong) {
+      this.dafeilong.trigger(task, landmarks, {
+        targetPort: entryPort,
+        hasBandaid: this.blowout.hasVisibleBandaid(),
+        willOverload,
+        onSwallowed,
+        onIdle: () => this.feedDirector.onVisitorIdle(),
+      });
+      return;
+    }
+
+    if (resolved.preset === 'button-dragon' && this.buttonDragon) {
+      this.buttonDragon.offer(task, Math.min(5, servedNow.length), {
+        entryPort,
+        overflow: willOverload,
+        allowAnyAgent: true,
         onSwallowed: () => {
-          this._pendingDshIds.delete(task.id);
+          this.feedDirector.markSwallowed(task.id);
           this.bellyJiggleVel += entryPort === 'logo' ? 10.5 : 8.5;
           this.ripples.push({
             x: landmarks.belly.x,
@@ -568,18 +686,44 @@ export class DarioPetRenderer {
             r: 10,
             targetR: landmarks.belly.rx * 0.95,
             alpha: 0.85,
-            color: 0x2563eb,
+            color: rippleHex,
             width: 3.0,
             inward: false,
           });
           if (willOverload && this._lastRawQueues) {
-            setTimeout(() => {
-              this.blowout.checkAutoTrigger(this._lastRawQueues.running, landmarks);
-            }, 180);
+            this.blowout.checkAutoTrigger(
+              this.feedDirector.served(this._lastRawQueues.running),
+              landmarks
+            );
           }
         },
+        onIdle: () => this.feedDirector.onVisitorIdle(),
       });
-      return entryPort;
+      return;
+    }
+
+    if (resolved.preset === 'custom' && this.customFeeder) {
+      this.customFeeder.trigger(task, resolved.feeder, landmarks, {
+        targetPort: entryPort,
+        hasBandaid: this.blowout.hasVisibleBandaid(),
+        willOverload,
+        onSwallowed,
+        onIdle: () => this.feedDirector.onVisitorIdle(),
+      });
+      return;
+    }
+
+    onSwallowed();
+    this.feedDirector.onVisitorIdle();
+  }
+
+  onTaskStart(task, landmarks, opts = {}) {
+    this._lastLandmarks = landmarks;
+    const entryPort = opts.entryPort || this.resolveEntryPort();
+    const resolved = resolveFeederForTask(task, this.agentProfiles);
+    if (task && resolved.preset !== 'none') {
+      this.feedDirector.enqueue(task, entryPort, resolved);
+      return { entryPort, handledByVisitor: true, preset: resolved.preset, profile: resolved.profile };
     }
 
     if (entryPort === 'logo') {
@@ -605,7 +749,7 @@ export class DarioPetRenderer {
       });
       this.mood.logoEatTimer = 1.12;
       this.mood.logoEatTotal = 1.12;
-      return 'logo';
+      return { entryPort: 'logo', handledByVisitor: false, preset: 'none', profile: resolved.profile };
     }
 
     const sx = Math.max(18, landmarks.bounds.x - 36);
@@ -628,7 +772,7 @@ export class DarioPetRenderer {
     });
     this.mood.eatTimer = 0.96;
     this.mood.eatTotal = 0.96;
-    return 'mouth';
+    return { entryPort: 'mouth', handledByVisitor: false, preset: 'none', profile: resolved.profile };
   }
 
   onTaskComplete(task, landmarks, opts = {}) {
@@ -754,8 +898,9 @@ export class DarioPetRenderer {
     this.bellyShadowSprite.visible = false;
     this.bellyDomeSprite.visible = false;
     this.blowout.reset();
-    this._pendingDshIds.clear();
+    this.feedDirector.clear();
     this.dafeiyu.reset();
+    this.customFeeder.reset();
   }
 
   _spawnSparks(x, y, count, color, speedMax = 220) {
@@ -781,9 +926,9 @@ export class DarioPetRenderer {
   applyModelReactions(coreModel, dtSec, queues, landmarks) {
     this.time += dtSec;
     this._lastRawQueues = queues;
-    const effRunning = this._pendingDshIds.size
-      ? queues.running.filter((t) => !this._pendingDshIds.has(t.id))
-      : queues.running;
+    this._lastLandmarks = landmarks;
+    this.feedDirector.syncRunning(queues.running);
+    const effRunning = this.feedDirector.served(queues.running);
     const effQueues = { running: effRunning, completed: queues.completed };
     const runCount = effRunning.length;
 
@@ -1043,6 +1188,24 @@ export class DarioPetRenderer {
         targetAperture = this.dafeiyu.logoApertureOverride;
       }
     }
+    if (this.dafeilong && !this.blowout.active) {
+      this.dafeilong.applyModelReactions(coreModel, dtSec);
+      if (typeof this.dafeilong.logoApertureOverride === 'number') {
+        targetAperture = this.dafeilong.logoApertureOverride;
+      }
+    }
+    if (this.buttonDragon && !this.blowout.active) {
+      this.buttonDragon.react(coreModel);
+      if (typeof this.buttonDragon.logoApertureOverride === 'number') {
+        targetAperture = this.buttonDragon.logoApertureOverride;
+      }
+    }
+    if (this.customFeeder && !this.blowout.active) {
+      this.customFeeder.applyModelReactions(coreModel, dtSec);
+      if (typeof this.customFeeder.logoApertureOverride === 'number') {
+        targetAperture = this.customFeeder.logoApertureOverride;
+      }
+    }
 
     // 💥 过载炸肛四幕剧覆盖（蓄压阿黑颜 → 瞬间喷发 → 鞠躬道歉屁股倒吸 → 事后创可贴）
     const bo = this.blowout.applyModelReactions(
@@ -1065,7 +1228,10 @@ export class DarioPetRenderer {
       this.mood.clenchTimer > 0 ||
       this.mood.releaseTimer > 0 ||
       this.mood.logoEatTimer > 0 ||
-      typeof this.dafeiyu?.logoApertureOverride === 'number'
+      typeof this.dafeiyu?.logoApertureOverride === 'number' ||
+      typeof this.dafeilong?.logoApertureOverride === 'number' ||
+      typeof this.buttonDragon?.logoApertureOverride === 'number' ||
+      typeof this.customFeeder?.logoApertureOverride === 'number'
         ? 30
         : 9;
     const bulgeRate = bo.override ? 12 : 2.6;
@@ -1084,6 +1250,14 @@ export class DarioPetRenderer {
       this.shakeOffset.x += this.dafeiyu.darioKick.x;
       this.shakeOffset.y += this.dafeiyu.darioKick.y;
     }
+    if (this.dafeilong) {
+      this.shakeOffset.x += this.dafeilong.darioKick.x;
+      this.shakeOffset.y += this.dafeilong.darioKick.y;
+    }
+    if (this.customFeeder) {
+      this.shakeOffset.x += this.customFeeder.darioKick.x;
+      this.shakeOffset.y += this.customFeeder.darioKick.y;
+    }
     this.lastHeadAngleX = coreModel.getParameterValueById('ParamAngleX') || 0;
     this.lastHeadAngleY = coreModel.getParameterValueById('ParamAngleY') || 0;
   }
@@ -1097,18 +1271,33 @@ export class DarioPetRenderer {
       headAngleX: this.lastHeadAngleX,
       headAngleY: this.lastHeadAngleY,
     });
-    const effRunRender = this._pendingDshIds.size
-      ? queues.running.filter((t) => !this._pendingDshIds.has(t.id))
-      : queues.running;
+    const effRunRender = this.feedDirector.served(queues.running);
     this._renderBellyDigestion(dtSec, effRunRender, landmarks);
     this._renderSideCompletedDock(dtSec, queues.completed, landmarks);
-    this._renderLogoPortalGlow(landmarks);
+    // 大肥龙抽屁股期间由专属 3D 深黑空心洞口接管渲染，避免叠画绿光盖住黑洞
+    if (!(this.dafeilong?.active && this.dafeilong.targetPort === 'logo' && !this.blowout.active)) {
+      this._renderLogoPortalGlow(landmarks);
+    }
     this._updateEatAnims(dtSec, landmarks);
     this._updateCompleteAnims(dtSec, queues, landmarks);
     this._updatePopAnims(dtSec, landmarks);
     this._renderParticlesAndRipples(dtSec);
     this.blowout.render(dtSec, landmarks);
+    const wasDafeiyuActive = this.dafeiyu.active;
     this.dafeiyu.update(dtSec, landmarks, this.blowout.active, this.app.renderer.screen.width);
+    if (wasDafeiyuActive && !this.dafeiyu.active) {
+      this.feedDirector.onVisitorIdle();
+    }
+    const wasDafeilongActive = this.dafeilong.active;
+    this.dafeilong.update(dtSec, landmarks, this.blowout.active, this.app.renderer.screen.width);
+    if (wasDafeilongActive && !this.dafeilong.active) {
+      this.feedDirector.onVisitorIdle();
+    }
+    if (this.buttonDragon?.active) {
+      this.buttonDragon.frame(performance.now());
+    }
+    this.customFeeder.update(dtSec, landmarks, this.blowout.active, this.app.renderer.screen.width);
+    this.feedDirector.pump();
   }
 
   /** 返回当前窗口内可交互的矩形列表（达里奥本体 + 右侧已完成胶囊），供 macOS 透明点击穿透使用 */
@@ -1356,7 +1545,7 @@ export class DarioPetRenderer {
         this.dockHintSprite.anchor.set(0.5);
         this.spriteLayer.addChild(this.dockHintSprite);
       }
-      this.dockHintSprite.visible = !this.dafeiyu?.active;
+      this.dockHintSprite.visible = !this.isVisitorActive();
       const hx = Math.min(w - this.dockHintSprite.width * 0.5 - 6, headSprite.x);
       const hy = Math.max(16, headSprite.y - 26);
       this.dockHintSprite.position.set(hx, hy);

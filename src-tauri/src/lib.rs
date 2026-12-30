@@ -1,3 +1,4 @@
+pub mod agent_contract;
 pub mod focus;
 #[cfg(target_os = "windows")]
 pub mod focus_windows;
@@ -10,9 +11,11 @@ pub mod server;
 pub mod skins;
 pub mod taiko;
 
+use agent_contract::AgentProfile;
 use models::{
     dario_data_dir, dario_hook_bin_path, hook_binary_filename, resolve_home_dir, AgentPluginStatus,
-    AppSettings, FocusTarget, HitRect, HookEventKind, HookPayload, PetEventEnvelope, QueueSnapshot,
+    AgentUserOverride, AppSettings, FocusTarget, HitRect, HookEventKind, HookPayload,
+    PetEventEnvelope, QueueSnapshot,
 };
 use plugins::{CustomPluginManifest, PluginRegistry};
 use queue::{QueueAction, QueueManager};
@@ -740,8 +743,80 @@ fn get_hook_bin_path() -> String {
 }
 
 #[tauri::command]
-fn list_agent_plugins() -> Vec<AgentPluginStatus> {
-    PluginRegistry::load().list_statuses()
+fn list_agent_plugins(core: State<'_, Arc<AppCore>>) -> Vec<AgentPluginStatus> {
+    let settings = core.settings.lock().unwrap().clone();
+    PluginRegistry::load().list_statuses_with_profiles(settings.port, &settings)
+}
+
+#[tauri::command]
+fn list_agent_profiles(core: State<'_, Arc<AppCore>>) -> Vec<AgentProfile> {
+    let settings = core.settings.lock().unwrap().clone();
+    agent_contract::resolve_agent_profiles(settings.port, &settings)
+}
+
+#[tauri::command]
+fn set_agent_feeder_override(
+    app: AppHandle,
+    core: State<'_, Arc<AppCore>>,
+    agent_id: String,
+    feeder_preset: Option<String>,
+) -> Result<Vec<AgentProfile>, String> {
+    let clean_id = agent_id.trim().to_string();
+    if clean_id.is_empty() {
+        return Err("agentId 不能为空".into());
+    }
+    let next = {
+        let mut guard = core.settings.lock().unwrap();
+        match feeder_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some("default") | None => {
+                guard.agent_overrides.remove(&clean_id);
+            }
+            Some(preset) => {
+                guard.agent_overrides.insert(
+                    clean_id,
+                    AgentUserOverride {
+                        feeder_preset: Some(preset.to_string()),
+                    },
+                );
+            }
+        }
+        guard.normalize();
+        guard.clone()
+    };
+    save_settings(&next);
+    let profiles = agent_contract::resolve_agent_profiles(next.port, &next);
+    let _ = app.emit("pet-settings-changed", &next);
+    let _ = app.emit("pet-agents-changed", ());
+    let _ = app.emit("pet-plugins-changed", ());
+    Ok(profiles)
+}
+
+#[tauri::command]
+fn open_agents_dir() -> Result<String, String> {
+    let dir = agent_contract::ensure_agents_dir_with_readme();
+    #[cfg(target_os = "windows")]
+    platform_win::open_dir_in_explorer(&dir);
+    #[cfg(not(target_os = "windows"))]
+    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn trigger_agent_feeder_test(core: State<'_, Arc<AppCore>>, agent_id: String) {
+    let clean = agent_id.trim();
+    let ag = if clean.is_empty() { "dsh" } else { clean };
+    let sid = format!("feeder_demo_{}", chrono::Utc::now().timestamp_millis() % 100000);
+    core.handle_hook_event(HookPayload {
+        agent: ag.to_string(),
+        event: HookEventKind::Start,
+        session_id: Some(sid),
+        child_id: None,
+        turn_id: None,
+        title: Some(format!("{} · 投喂对齐试播", ag)),
+        cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
+        pid: None,
+        focus_target: FocusTarget::default(),
+    });
 }
 
 fn format_tray_hotkey(hotkey: &str) -> String {
@@ -831,6 +906,13 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
         true,
         None::<&str>,
     )?;
+    let item_sim_dragon = MenuItem::with_id(
+        app,
+        "act_sim_dragon",
+        "🐉 召唤大肥龙硬塞（模拟 Codex 任务）",
+        true,
+        None::<&str>,
+    )?;
     let item_clear = MenuItem::with_id(app, "act_clear", "🧹 清空全部队列", true, None::<&str>)?;
     let sep_act = PredefinedMenuItem::separator(app)?;
     let item_ct = MenuItem::with_id(
@@ -905,6 +987,7 @@ fn build_tray_menu(app: &AppHandle, core: &AppCore) -> tauri::Result<Menu<tauri:
             &item_sim_end,
             &item_sim_5,
             &item_sim_dsh,
+            &item_sim_dragon,
             &item_sim_overload,
             &item_clear,
             &sep_act,
@@ -1411,6 +1494,10 @@ pub fn run() {
             update_settings,
             get_hook_bin_path,
             list_agent_plugins,
+            list_agent_profiles,
+            set_agent_feeder_override,
+            open_agents_dir,
+            trigger_agent_feeder_test,
             install_agent_plugin,
             uninstall_agent_plugin,
             install_all_detected_plugins,
@@ -1670,6 +1757,23 @@ pub fn run() {
                         }
                         "act_sim_dsh" => {
                             spawn_dsh_feed_demo(core_tray.clone());
+                        }
+                        "act_sim_dragon" => {
+                            let sid = format!("dragon_demo_{}", chrono::Utc::now().timestamp_millis() % 100000);
+                            core_tray.handle_hook_event(HookPayload {
+                                agent: "codex".into(),
+                                event: HookEventKind::Start,
+                                session_id: Some(sid),
+                                child_id: None,
+                                turn_id: None,
+                                title: Some("大肥龙跪滑硬塞 · Codex 任务".into()),
+                                cwd: Some(resolve_home_dir().to_string_lossy().to_string()),
+                                pid: None,
+                                focus_target: FocusTarget {
+                                    app_name: Some("Codex".into()),
+                                    ..FocusTarget::default()
+                                },
+                            });
                         }
                         "act_sim_overload" => {
                             let threshold = core_tray.settings.lock().unwrap().overload_threshold.max(3);

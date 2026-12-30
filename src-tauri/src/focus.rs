@@ -180,6 +180,25 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
         );
     }
 
+    // 1f. 统一 Agent 扩展包声明的自定义深度链接模板（~/.dario-pet/agents/<id>/agent.json -> focus.urlTemplate）
+    if is_real_session_id(&task.session_id) {
+        if let Some((app_label, tpl)) = crate::agent_contract::lookup_custom_focus_url_template(&agent_low) {
+            let sid = task.session_id.trim();
+            if sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                let url = tpl.replace("{sessionId}", sid);
+                if Command::new("open")
+                    .arg(&url)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+                {
+                    let label = app_label.unwrap_or_else(|| task.visual.name.clone());
+                    return Ok(format!("已通过扩展深度链接直达 {} 会话 · {}", label, task.title));
+                }
+            }
+        }
+    }
+
     // =========================================================================
     // 2. 终端复用器与终端标签页级精准聚焦（Claude Code / Codex CLI / Gemini CLI / OpenCode TUI）
     // =========================================================================

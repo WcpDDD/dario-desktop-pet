@@ -5,8 +5,10 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { DarioLandmarks } from './petLandmarks.js';
 import { DarioPetRenderer } from './petRenderer.js';
+import { createDragonFeed } from './dragonFeed.js';
 import { TaikoAudioEngine, TaikoHitController } from './taikoHit.js';
 import { TaikoGameController } from './taikoGame.js';
+import { findAgentProfile, pickAgentQuip } from './feederAlign.js';
 
 window.PIXI = PIXI;
 Live2DModel.registerTicker(PIXI.Ticker);
@@ -87,7 +89,7 @@ function sayCustomQuip(text, style = 'smug', durationMs = 4200) {
   quipHideTimer = setTimeout(() => {
     quipBubble.classList.remove('show');
     quipBubble.classList.remove('dsh-compact');
-    renderer.dafeiyu?.setDarioBubbleRect(null);
+    renderer.setVisitorDarioBubbleRect(null);
   }, durationMs);
 }
 
@@ -351,6 +353,72 @@ class MicroSfx {
     o.connect(g).connect(ctx.destination);
     o.start(t); o.stop(t + 0.2);
   }
+  playDafeilongFlutter() {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(520, t);
+    o.frequency.exponentialRampToValueAtTime(860, t + 0.10);
+    o.frequency.exponentialRampToValueAtTime(640, t + 0.18);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.055, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + 0.2);
+  }
+  playDafeilongWhip() {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const len = Math.floor(ctx.sampleRate * 0.12);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.025));
+    }
+    const n = ctx.createBufferSource();
+    n.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(2200, t);
+    f.Q.value = 1.6;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.16, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    n.connect(f).connect(ng).connect(ctx.destination);
+    n.start(t);
+
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(260, t);
+    o.frequency.exponentialRampToValueAtTime(880, t + 0.07);
+    o.frequency.exponentialRampToValueAtTime(320, t + 0.16);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.11, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.17);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + 0.18);
+  }
+  playDafeilongHit(isLogo) {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = isLogo ? 'sawtooth' : 'sine';
+    o.frequency.setValueAtTime(isLogo ? 190 : 320, t);
+    o.frequency.exponentialRampToValueAtTime(isLogo ? 620 : 540, t + 0.07);
+    o.frequency.exponentialRampToValueAtTime(140, t + 0.22);
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(1400, t);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.10, t + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    o.connect(f).connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + 0.25);
+  }
   playLogoStuff() {
     const ctx = this._ctx();
     if (!ctx) return;
@@ -446,7 +514,7 @@ function showToast(text) {
 
 function positionQuipBubble() {
   if (!l2dModel || !landmarks.head.x) return;
-  const dshActive = Boolean(renderer.dafeiyu?.active);
+  const dshActive = renderer.isVisitorActive();
   quipBubble.classList.toggle('dsh-compact', dshActive);
 
   const bw = quipBubble.offsetWidth || (dshActive ? 172 : 210);
@@ -459,13 +527,13 @@ function positionQuipBubble() {
   let cx = landmarks.head.x;
   let bottomY = landmarks.bounds.y - 12 - hatLift;
 
-  const maidHead = dshActive ? renderer.dafeiyu.getHeadAvoidRect() : null;
+  const maidHead = dshActive ? renderer.getVisitorHeadAvoidRect() : null;
   if (maidHead) {
-    // 大肥鱼在右侧出场时：达里奥气泡整体让位到左上方，确保右边缘严格在大肥鱼脑袋左侧
+    // 访客角色在右侧出场时：达里奥气泡整体让位到左上方，确保右边缘严格在访客脑袋左侧
     const maxCxLeftOfMaid = maidHead.left - 8 - bw * 0.5;
     cx = Math.min(landmarks.head.x - 16, maxCxLeftOfMaid);
     cx = Math.max(bw * 0.5 + pad, Math.min(window.innerWidth - bw * 0.5 - pad, cx));
-    // 如果窗体较窄或放大导致水平仍会碰到大肥鱼脑袋，则再把底边抬高到大肥鱼头顶之上
+    // 如果窗体较窄或放大导致水平仍会碰到访客脑袋，则再把底边抬高到访客头顶之上
     if (cx + bw * 0.5 > maidHead.left - 4) {
       bottomY = Math.min(bottomY, maidHead.top - 10);
     }
@@ -482,14 +550,14 @@ function positionQuipBubble() {
   quipBubble.style.setProperty('--tail-x', `${Math.round(tailPx)}px`);
 
   if (quipBubble.classList.contains('show')) {
-    renderer.dafeiyu?.setDarioBubbleRect({
+    renderer.setVisitorDarioBubbleRect({
       left: cx - bw * 0.5,
       right: cx + bw * 0.5,
       top: bottomY - bh,
       bottom: bottomY,
     });
   } else {
-    renderer.dafeiyu?.setDarioBubbleRect(null);
+    renderer.setVisitorDarioBubbleRect(null);
   }
 }
 
@@ -520,7 +588,7 @@ function sayQuip(category, force = false) {
   quipHideTimer = setTimeout(() => {
     quipBubble.classList.remove('show');
     quipBubble.classList.remove('dsh-compact');
-    renderer.dafeiyu?.setDarioBubbleRect(null);
+    renderer.setVisitorDarioBubbleRect(null);
   }, 4200);
 }
 
@@ -564,6 +632,10 @@ const renderer = new DarioPetRenderer(
       else if (kind === 'dafeiyu_arrive') sfx.playDafeiyuArrive();
       else if (kind === 'dafeiyu_poke') sfx.playDafeiyuPoke();
       else if (kind === 'dafeiyu_gulp') sfx.playDafeiyuGulp();
+      else if (kind === 'dafeilong_flutter') sfx.playDafeilongFlutter();
+      else if (kind === 'dafeilong_whip') sfx.playDafeilongWhip();
+      else if (kind === 'dafeilong_hit_mouth') sfx.playDafeilongHit(false);
+      else if (kind === 'dafeilong_hit_logo') sfx.playDafeilongHit(true);
       else if (kind === 'logo_stuff') sfx.playLogoStuff();
       else if (kind === 'mouth_barf') sfx.playMouthBarf();
       else if (kind === 'bandaid_slap') sfx.playBandaidSlap();
@@ -571,6 +643,23 @@ const renderer = new DarioPetRenderer(
   }
 );
 app.stage.addChild(renderer.container);
+
+function hushQuip() {
+  clearTimeout(quipHideTimer);
+  quipBubble.classList.remove('show');
+  quipBubble.classList.remove('dsh-compact');
+  renderer.setVisitorDarioBubbleRect(null);
+}
+
+const buttonDragon = createDragonFeed({
+  renderer,
+  landmarks,
+  say: (text, style, dur) => sayCustomQuip(text, style, dur),
+  hush: () => hushQuip(),
+  maySpeak: () => quipsEnabled && !taikoGame?.active,
+  onLand: () => Boolean(renderer.blowout?.active),
+});
+renderer.attachButtonDragon(buttonDragon);
 
 // 达里奥太鼓达人摸鱼模式（共享 landmarks + 独立 AudioContext 硬件时钟）
 const taikoAudio = new TaikoAudioEngine();
@@ -693,7 +782,7 @@ function updateDafeiyuRestAnchor() {
   const s = baseScale * petScale;
   const bw = cachedRestBoundsSize.w * s;
   const bh = cachedRestBoundsSize.h * s;
-  renderer.dafeiyu.setRestAnchor({
+  const restAnchor = {
     x: bx - bw * 0.5,
     y: by - bh * 0.5,
     width: bw,
@@ -706,7 +795,9 @@ function updateDafeiyuRestAnchor() {
     bellyY: by + cachedRestBellyRel.dy * s,
     logoX: bx + cachedRestLogoRel.dx * s,
     logoY: by + cachedRestLogoRel.dy * s,
-  });
+  };
+  renderer.dafeiyu.setRestAnchor(restAnchor);
+  renderer.dafeilong?.setRestAnchor(restAnchor);
 }
 
 function sampleStaticRestOffsets() {
@@ -748,15 +839,21 @@ function handleEnvelope(env) {
   if (!env || !env.snapshot) return;
   queues = env.snapshot;
   if (env.kind === 'started' && env.task) {
-    const entryPort = renderer.onTaskStart(env.task, landmarks);
-    if (env.task.agent !== 'dsh') {
+    const startRes = renderer.onTaskStart(env.task, landmarks);
+    const entryPort = typeof startRes === 'string' ? startRes : startRes.entryPort;
+    const handledByVisitor = typeof startRes === 'object' && startRes.handledByVisitor;
+    if (!handledByVisitor) {
       if (entryPort !== 'logo') sfx.playStart();
       const triggeredBlowout = renderer.blowout.checkAutoTrigger(queues.running, landmarks);
       if (!triggeredBlowout) {
+        const profile = startRes?.profile || findAgentProfile(env.task.agent, renderer.agentProfiles);
+        const contractQuip = quipsEnabled ? pickAgentQuip(profile, 'start') : null;
         if (queues.running.length >= (renderer.watermelonMax || 5)) {
           sayQuip('watermelonMax');
         } else if (entryPort === 'logo') {
           sayQuip('rearStart');
+        } else if (contractQuip) {
+          sayCustomQuip(contractQuip.replaceAll('⌘⇧J', renderer.hotkeyLabel), 'smug', 4200);
         } else if (env.task.agent === 'workbuddy') {
           sayQuip('workbuddyStart');
         } else if (Math.random() < 0.65) {
@@ -775,11 +872,19 @@ function handleEnvelope(env) {
       failure: '请求失败',
     };
     const reasonText = endReasonMap[env.task.endReason];
+    const profile = findAgentProfile(env.task.agent, renderer.agentProfiles);
     if (reasonText) {
       showToast(`⚠ ${env.task.visual?.short || env.task.agent} · ${reasonText}`);
+      const abnormalQuip = quipsEnabled ? pickAgentQuip(profile, 'abnormal') : null;
+      if (abnormalQuip) {
+        sayCustomQuip(abnormalQuip, 'sweat', 4200);
+      }
     }
+    const completeQuip = !reasonText && quipsEnabled ? pickAgentQuip(profile, 'complete') : null;
     if (exitPort === 'mouth') {
       sayQuip('barfComplete');
+    } else if (completeQuip) {
+      sayCustomQuip(completeQuip.replaceAll('⌘⇧J', renderer.hotkeyLabel), 'tongue', 4400);
     } else if (env.task.agent === 'workbuddy') {
       sayQuip('workbuddyComplete');
     } else if (Math.random() < 0.72) {
@@ -851,7 +956,7 @@ function tick() {
   taikoLerp += (taikoTarget - taikoLerp) * Math.min(1, dtSec * 10);
 
   const swapBounce = renderer.skinManager.getSwapBounceScale();
-  const sq = renderer.dafeiyu?.darioSquash || { sx: 1, sy: 1, dy: 0 };
+  const sq = renderer.getVisitorSquash();
   const effectivePetScale = petScale * (1 - taikoLerp) + Math.min(petScale, 0.76) * taikoLerp;
   const tkSx = taikoGame.active ? taikoHit.scaleX : 1.0;
   const tkSy = taikoGame.active ? taikoHit.scaleY : 1.0;
@@ -872,6 +977,7 @@ function tick() {
   l2dModel.updateTransform();
 
   if (taikoGame.active) {
+    if (buttonDragon.active) buttonDragon.stop();
     taikoHit.postCoreUpdate(dtSec);
     renderer.container.visible = false;
     taikoGame.updateAndRender(dtSec);
@@ -907,7 +1013,7 @@ function tick() {
   if (quipBubble.classList.contains('show')) {
     positionQuipBubble();
   } else {
-    renderer.dafeiyu?.setDarioBubbleRect(null);
+    renderer.setVisitorDarioBubbleRect(null);
   }
 
   // 定期上报可交互命中区给 Rust 原生鼠标穿透守护线程（紧贴达里奥本体 + 脚下迷你控制栏 / 太鼓轨道与操作条无缝衔接！）
@@ -989,14 +1095,18 @@ async function init() {
   }
 
   if (isTauri) {
-    const [initState, initSettings, initSkins] = await Promise.all([
+    const [initState, initSettings, initSkins, initAgentProfiles] = await Promise.all([
       invoke('get_state').catch(() => ({ running: [], completed: [] })),
       invoke('get_settings').catch(() => null),
       invoke('list_skins').catch(() => null),
+      invoke('list_agent_profiles').catch(() => null),
     ]);
     queues = initState;
     if (Array.isArray(initSkins) && initSkins.length > 0) {
       renderer.setSkinCatalog(initSkins);
+    }
+    if (Array.isArray(initAgentProfiles) && initAgentProfiles.length > 0) {
+      renderer.setAgentProfiles(initAgentProfiles);
     }
     if (initSettings) {
       currentSettings = initSettings;
@@ -1078,6 +1188,12 @@ async function init() {
       const fresh = await invoke('list_skins').catch(() => null);
       if (Array.isArray(fresh) && fresh.length > 0) {
         renderer.setSkinCatalog(fresh);
+      }
+    });
+    await listen('pet-agents-changed', async () => {
+      const fresh = await invoke('list_agent_profiles').catch(() => null);
+      if (Array.isArray(fresh) && fresh.length > 0) {
+        renderer.setAgentProfiles(fresh);
       }
     });
     await listen('pet-settings-changed', (ev) => {

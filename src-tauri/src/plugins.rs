@@ -1,5 +1,8 @@
+use crate::agent_contract::{
+    load_agent_pack_manifests, resolve_agent_profiles, AgentHookSpec, AgentPackManifest,
+};
 use crate::models::{
-    agent_visual_meta, dario_custom_plugins_dir, resolve_home_dir, AgentPluginStatus,
+    agent_visual_meta, dario_custom_plugins_dir, resolve_home_dir, AgentPluginStatus, AppSettings,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -43,6 +46,13 @@ pub trait AgentPlugin: Send + Sync {
             source: self.source().to_string(),
             visual: agent_visual_meta(self.id()),
             hook_events: self.hook_events(),
+            feeder_preset: match self.id() {
+                "dsh" => "dafeiyu".to_string(),
+                "codex" => "dafeilong".to_string(),
+                _ => "none".to_string(),
+            },
+            has_custom_feeder: false,
+            override_source: "builtin".to_string(),
         }
     }
 }
@@ -1403,21 +1413,63 @@ export function apply(ctx) {
     }
 }
 
-/// 动态加载的用户自定义 JSON 插件适配器
+/// 动态加载的用户自定义 Agent 插件适配器（统一兼容 `~/.dario-pet/agents/<id>/agent.json` 与旧版 `~/.dario-pet/plugins/*.json`）
 pub struct DynamicCustomPlugin {
-    manifest: CustomPluginManifest,
+    id: String,
+    name: String,
+    description: String,
+    hook: AgentHookSpec,
+}
+
+impl DynamicCustomPlugin {
+    fn from_legacy(manifest: CustomPluginManifest) -> Self {
+        let mut events = std::collections::HashMap::new();
+        events.insert("start".into(), manifest.start_event.clone());
+        events.insert("end".into(), manifest.end_event.clone());
+        Self {
+            id: manifest.id,
+            name: manifest.name,
+            description: manifest.description,
+            hook: AgentHookSpec {
+                config_relative_path: manifest.config_relative_path,
+                format: manifest.format,
+                events,
+                start_event: Some(manifest.start_event),
+                end_event: Some(manifest.end_event),
+                json_ack: manifest.json_ack,
+                bash_paths: false,
+                detect_apps: manifest.detect_apps,
+            },
+        }
+    }
+
+    fn from_pack(pack: &AgentPackManifest, hook: AgentHookSpec) -> Self {
+        Self {
+            id: pack.id.clone(),
+            name: pack.name.clone().unwrap_or_else(|| pack.id.clone()),
+            description: pack
+                .description
+                .clone()
+                .unwrap_or_else(|| "用户自定义 Agent 扩展包".to_string()),
+            hook,
+        }
+    }
+
+    fn event_pairs(&self) -> Vec<(String, String)> {
+        self.hook.normalized_events()
+    }
 }
 
 impl AgentPlugin for DynamicCustomPlugin {
-    fn id(&self) -> &str { &self.manifest.id }
-    fn name(&self) -> &str { &self.manifest.name }
-    fn description(&self) -> &str { &self.manifest.description }
+    fn id(&self) -> &str { &self.id }
+    fn name(&self) -> &str { &self.name }
+    fn description(&self) -> &str { &self.description }
     fn source(&self) -> &str { "custom" }
     fn config_path(&self) -> PathBuf {
-        resolve_home_dir().join(&self.manifest.config_relative_path)
+        resolve_home_dir().join(&self.hook.config_relative_path)
     }
     fn hook_events(&self) -> Vec<String> {
-        vec![self.manifest.start_event.clone(), self.manifest.end_event.clone()]
+        self.event_pairs().into_iter().map(|(ev, _)| ev).collect()
     }
     fn detect(&self) -> bool {
         let parent_exists = self
@@ -1426,48 +1478,84 @@ impl AgentPlugin for DynamicCustomPlugin {
             .map(|p| p.exists())
             .unwrap_or(false);
         let app_exists = self
-            .manifest
+            .hook
             .detect_apps
             .iter()
             .any(|a| has_app_installed(&[a.as_str()]));
         parent_exists || app_exists
     }
     fn is_installed(&self) -> bool {
-        check_nested_matcher_installed(
-            &self.config_path(),
-            &self.manifest.start_event,
-            &self.manifest.end_event,
-        )
-    }
-    fn install(&self, hook_bin: &Path) -> Result<String, String> {
-        if self.manifest.format == "flat_commands" {
-            install_flat_command_hooks(
-                &self.config_path(),
-                hook_bin,
-                self.id(),
-                &self.manifest.start_event,
-                &self.manifest.end_event,
-                self.manifest.json_ack,
-                true,
-            )
+        let pairs = self.event_pairs();
+        if pairs.is_empty() {
+            return false;
+        }
+        let refs: Vec<(&str, &str)> = pairs.iter().map(|(e, k)| (e.as_str(), k.as_str())).collect();
+        if self.hook.format == "flat_commands" {
+            count_flat_event_hooks(&self.config_path(), self.id(), &refs, self.hook.json_ack)
+                == refs.len()
         } else {
-            install_nested_matcher_hooks(
+            count_nested_event_hooks(
                 &self.config_path(),
-                hook_bin,
                 self.id(),
-                &self.manifest.start_event,
-                &self.manifest.end_event,
-                self.manifest.json_ack,
-            )
+                &refs,
+                self.hook.json_ack,
+                self.hook.bash_paths,
+            ) == refs.len()
         }
     }
+    fn has_any_hook(&self) -> bool {
+        let pairs = self.event_pairs();
+        let refs: Vec<(&str, &str)> = pairs.iter().map(|(e, k)| (e.as_str(), k.as_str())).collect();
+        if self.hook.format == "flat_commands" {
+            has_any_flat_hook(&self.config_path(), self.id(), &refs)
+        } else {
+            has_any_nested_hook(&self.config_path(), self.id(), &refs, self.hook.bash_paths)
+        }
+    }
+    fn install(&self, hook_bin: &Path) -> Result<String, String> {
+        let pairs = self.event_pairs();
+        let refs: Vec<(&str, &str)> = pairs.iter().map(|(e, k)| (e.as_str(), k.as_str())).collect();
+        let path = self.config_path();
+        let mut root = read_json_or_empty(&path)?;
+        if self.hook.format == "flat_commands" {
+            update_flat_event_hooks(self.id(), &refs, &mut root, Some(hook_bin), self.hook.json_ack, true)?;
+        } else {
+            update_nested_event_hooks(
+                self.id(),
+                &refs,
+                &mut root,
+                Some(hook_bin),
+                self.hook.json_ack,
+                self.hook.bash_paths,
+                None,
+            )?;
+        }
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已安装 {} Hook 到 {}", self.id(), path.display()))
+    }
     fn uninstall(&self) -> Result<String, String> {
-        uninstall_nested_matcher_hooks(
-            &self.config_path(),
-            self.id(),
-            &self.manifest.start_event,
-            &self.manifest.end_event,
-        )
+        let path = self.config_path();
+        if !path.exists() {
+            return Ok(format!("{} 未安装 Hook", self.id()));
+        }
+        let pairs = self.event_pairs();
+        let refs: Vec<(&str, &str)> = pairs.iter().map(|(e, k)| (e.as_str(), k.as_str())).collect();
+        let mut root = read_json_or_empty(&path)?;
+        if self.hook.format == "flat_commands" {
+            update_flat_event_hooks(self.id(), &refs, &mut root, None, self.hook.json_ack, true)?;
+        } else {
+            update_nested_event_hooks(
+                self.id(),
+                &refs,
+                &mut root,
+                None,
+                self.hook.json_ack,
+                self.hook.bash_paths,
+                None,
+            )?;
+        }
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已从 {} 卸载 {} Hook", path.display(), self.id()))
     }
 }
 
@@ -1618,7 +1706,16 @@ impl PluginRegistry {
             Box::new(OpenCodePlugin),
         ];
 
-        // 加载用户自定义插件目录 ~/.dario-pet/plugins/*.json
+        // 1) 加载统一 Agent 扩展包 ~/.dario-pet/agents/<id>/agent.json 中带 hook 声明的新 Agent
+        for (_dir, pack) in load_agent_pack_manifests() {
+            if let Some(hook) = pack.hook.clone() {
+                if !plugins.iter().any(|existing| existing.id() == pack.id) {
+                    plugins.push(Box::new(DynamicCustomPlugin::from_pack(&pack, hook)));
+                }
+            }
+        }
+
+        // 2) 向后兼容加载旧版自定义插件目录 ~/.dario-pet/plugins/*.json
         let custom_dir = dario_custom_plugins_dir();
         if let Ok(entries) = fs::read_dir(custom_dir) {
             for entry in entries.flatten() {
@@ -1627,7 +1724,7 @@ impl PluginRegistry {
                     if let Ok(raw) = fs::read_to_string(&p) {
                         if let Ok(manifest) = serde_json::from_str::<CustomPluginManifest>(&raw) {
                             if !plugins.iter().any(|existing| existing.id() == manifest.id) {
-                                plugins.push(Box::new(DynamicCustomPlugin { manifest }));
+                                plugins.push(Box::new(DynamicCustomPlugin::from_legacy(manifest)));
                             }
                         }
                     }
@@ -1640,6 +1737,28 @@ impl PluginRegistry {
 
     pub fn list_statuses(&self) -> Vec<AgentPluginStatus> {
         self.plugins.iter().map(|p| p.status()).collect()
+    }
+
+    /// 融合统一 Agent 契约（三层合并后的视觉元数据、投喂角色预设与覆写来源）
+    pub fn list_statuses_with_profiles(
+        &self,
+        port: u16,
+        settings: &AppSettings,
+    ) -> Vec<AgentPluginStatus> {
+        let profiles = resolve_agent_profiles(port, settings);
+        self.plugins
+            .iter()
+            .map(|p| {
+                let mut st = p.status();
+                if let Some(prof) = profiles.iter().find(|pr| pr.id == st.id) {
+                    st.visual = prof.visual.clone();
+                    st.feeder_preset = prof.feeder.preset.clone();
+                    st.has_custom_feeder = prof.has_custom_feeder;
+                    st.override_source = prof.override_source.clone();
+                }
+                st
+            })
+            .collect()
     }
 
     pub fn install(&self, plugin_id: &str, hook_bin: &Path) -> Result<String, String> {
@@ -1791,13 +1910,11 @@ impl PluginRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use crate::models::TEST_HOME_ENV_LOCK;
 
     #[test]
     fn codex_cursor_workbuddy_claude_upgrade_and_preserve_external_hooks() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = TEST_HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("DARIO_HOME_OVERRIDE", tmp.path());
 
@@ -1902,12 +2019,50 @@ mod tests {
         assert!(cc.is_installed());
         assert!(!cc.status().needs_update);
 
+        // 5) 统一 Agent 扩展包 (~/.dario-pet/agents/kiro/agent.json)：多事件安装/升级/卸载
+        let kiro_dir = tmp.path().join(".dario-pet/agents/kiro");
+        fs::create_dir_all(&kiro_dir).unwrap();
+        fs::write(
+            kiro_dir.join("agent.json"),
+            r#"{
+              "schemaVersion": 1,
+              "id": "kiro",
+              "name": "Kiro",
+              "description": "Unified Agent Pack Hook BDD test",
+              "hook": {
+                "configRelativePath": ".kiro/hooks.json",
+                "format": "flat_commands",
+                "jsonAck": true,
+                "events": {
+                  "start": "onPrompt",
+                  "end": "onStop",
+                  "childstart": "onSubStart",
+                  "childend": "onSubStop"
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let reg = PluginRegistry::load();
+        reg.install("kiro", &bin).unwrap();
+        let kiro_st = reg
+            .list_statuses_with_profiles(47821, &AppSettings::default())
+            .into_iter()
+            .find(|s| s.id == "kiro")
+            .unwrap();
+        assert!(kiro_st.installed);
+        assert!(!kiro_st.needs_update);
+        assert_eq!(kiro_st.hook_events.len(), 4);
+        reg.uninstall("kiro").unwrap();
+        let kiro_after = reg.list_statuses().into_iter().find(|s| s.id == "kiro").unwrap();
+        assert!(!kiro_after.installed);
+
         std::env::remove_var("DARIO_HOME_OVERRIDE");
     }
 
     #[test]
     fn all_builtin_and_custom_plugins_install_idempotent_and_uninstall_cleanly() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = TEST_HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("DARIO_HOME_OVERRIDE", tmp.path());
 
