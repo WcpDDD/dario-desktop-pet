@@ -301,6 +301,7 @@ pub fn read_antigravity_title_sqlite(conversation_id: &str) -> Option<String> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(120));
     let mut stmt = conn
         .prepare("SELECT title FROM conversation_summaries WHERE conversation_id = ?1 LIMIT 1")
         .ok()?;

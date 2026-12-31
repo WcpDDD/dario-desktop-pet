@@ -586,9 +586,24 @@ console.log(`✓ PASS: 桌宠未启动时静默降级 (${elapsed}ms, exit 0, val
 {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dario-agy-db-'));
   const dbFile = path.join(tmpDir, 'conversation_summaries.db');
-  const py = spawnSync('python3', [
-    '-c',
-    `import sqlite3, sys
+  let dbReady = false;
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(dbFile);
+    db.exec(`
+      CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT);
+      CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID;
+      INSERT INTO conversation_summaries VALUES ('agy-parent-7', '主任务标题', '', '');
+      INSERT INTO conversation_summaries VALUES ('agy-sub-1', '调研子代理', 'agy-parent-7', 'Researcher');
+      INSERT INTO conversation_parents VALUES ('agy-sub-2', 'agy-parent-7');
+    `);
+    db.close();
+    dbReady = true;
+  } catch {
+    for (const pyBin of ['python3', 'python']) {
+      const py = spawnSync(pyBin, [
+        '-c',
+        `import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 c.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT)")
 c.execute("CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID")
@@ -596,9 +611,16 @@ c.execute("INSERT INTO conversation_summaries VALUES ('agy-parent-7', '主任务
 c.execute("INSERT INTO conversation_summaries VALUES ('agy-sub-1', '调研子代理', 'agy-parent-7', 'Researcher')")
 c.execute("INSERT INTO conversation_parents VALUES ('agy-sub-2', 'agy-parent-7')")
 c.commit(); c.close()`,
-    dbFile,
-  ]);
-  if (py.status === 0) {
+        dbFile,
+      ]);
+      if (py.status === 0) {
+        dbReady = true;
+        break;
+      }
+    }
+  }
+  assert.ok(dbReady, '需要 node:sqlite 或 python3/python 以验证 Antigravity SQLite 子代理识别');
+  {
     const before = received.length;
     await runHook(['--agent', 'antigravity', '--event', 'start', '--json-ack'], {
       stdin: JSON.stringify({ conversationId: 'agy-sub-1', lastUserInput: 'search docs' }),

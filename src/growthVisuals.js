@@ -694,7 +694,7 @@ export class DarioGrowthVisuals {
     ctx.fillText(level === 6 ? 'POPE 403' : level === 5 ? 'MAX $200' : 'STAFF', 0, 18);
 
     ctx.fillStyle = isDarkCard ? '#a1a1aa' : '#64748b';
-    ctx.font = 'bold 9.5px "PingFang SC", sans-serif';
+    ctx.font = 'bold 9.5px "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
     ctx.fillText(level === 6 ? '闭源真神' : level === 5 ? '包工头 VIP' : '防蒸馏专员', 0, 33);
 
     ctx.fillStyle = isDarkCard ? 'rgba(253, 224, 71, 0.72)' : '#334155';
