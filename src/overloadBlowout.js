@@ -1,4 +1,9 @@
 import * as PIXI from 'pixi.js';
+import {
+  getGrowthTier,
+  resolveBandaidStyle,
+  resolveBlowoutDebrisSpecs,
+} from './growthCatalog.js';
 
 /**
  * 💥 达里奥「过载炸肛 → 喷发 → 道歉倒吸 → 事后创可贴」四幕剧导演引擎
@@ -24,16 +29,22 @@ function easeInOutQuad(t) {
 }
 
 export class OverloadBlowoutDirector {
-  constructor(parentContainer, { getOrbTexture, onQuip, onSfx, onLaunchHat } = {}) {
+  constructor(parentContainer, { getOrbTexture, onQuip, onSfx, onLaunchHat, onBlowoutPhase, onBlowoutSurvived } = {}) {
     this.getOrbTexture = getOrbTexture;
     this.onQuip = onQuip;
     this.onSfx = onSfx;
     this.onLaunchHat = onLaunchHat;
+    this.onBlowoutPhase = onBlowoutPhase;
+    this.onBlowoutSurvived = onBlowoutSurvived;
 
     this.enabled = true;
     this.threshold = 6;
     this.cooldownSec = 14;
     this.bandaidEnabled = true;
+    this.growthLevel = 1;
+    this.bandaidTexCache = new Map();
+    this._hadBandaidBeforeBlowout = false;
+    this.demoBandaidHoldTimer = 0;
     this.cooldown = 0;
     this.lastRunCount = 0;
 
@@ -68,7 +79,7 @@ export class OverloadBlowoutDirector {
     this.blushGfx.zIndex = 21;
     parentContainer.addChild(this.blushGfx);
 
-    this.bandaidSprite = new PIXI.Sprite(this._createBandaidTexture());
+    this.bandaidSprite = new PIXI.Sprite(this._getBandaidTexture('flesh'));
     this.bandaidSprite.anchor.set(0.5, 0.5);
     this.bandaidSprite.zIndex = 23;
     this.bandaidSprite.visible = false;
@@ -216,10 +227,21 @@ export class OverloadBlowoutDirector {
     return false;
   }
 
+  setGrowthLevel(level) {
+    const next = Math.max(1, Math.min(6, Math.round(Number(level) || 1)));
+    this.growthLevel = next;
+    const style = resolveBandaidStyle(next);
+    const tex = this._getBandaidTexture(style);
+    if (tex && this.bandaidSprite.texture !== tex) {
+      this.bandaidSprite.texture = tex;
+    }
+  }
+
   /** 手动或自动启动整套 4 幕炸肛演出 */
   trigger(runningTasks, landmarks) {
     if (!landmarks || !landmarks.logo || !landmarks.logo.radius) return false;
     this._clearDynamicSprites();
+    this._hadBandaidBeforeBlowout = this.hasVisibleBandaid();
     this.active = true;
     this.phase = 'charge';
     this.phaseTime = 0;
@@ -233,12 +255,21 @@ export class OverloadBlowoutDirector {
     this._pendingTasks = (runningTasks && runningTasks.length > 0 ? runningTasks : []).slice(0, 8);
     this.totalEjected = this._pendingTasks.length;
 
-    this.onQuip?.('不、不行了…Context 要从后面溢出来了…！！', 'sweat', 2100);
+    const tier = getGrowthTier(this.growthLevel);
+    this.onBlowoutPhase?.('charge', { level: this.growthLevel, logo: landmarks.logo });
+    this.onQuip?.(tier.blowoutQuips.charge, 'sweat', 2100);
     this.onSfx?.('charge');
     return true;
   }
 
-  _createBandaidTexture() {
+  _getBandaidTexture(style = 'flesh') {
+    if (this.bandaidTexCache.has(style)) return this.bandaidTexCache.get(style);
+    const tex = this._createBandaidTexture(style);
+    this.bandaidTexCache.set(style, tex);
+    return tex;
+  }
+
+  _createBandaidTexture(style = 'flesh') {
     const dpr = 2;
     const W = 88;
     const H = 88;
@@ -253,41 +284,106 @@ export class OverloadBlowoutDirector {
       ctx.translate(W / 2, H / 2);
       ctx.rotate(angle);
 
-      // 投影
       ctx.shadowColor = 'rgba(40, 18, 8, 0.35)';
       ctx.shadowBlur = 5;
       ctx.shadowOffsetY = 2;
 
-      // 肉粉暖米色医用创可贴主体
-      const g = ctx.createLinearGradient(-34, -10, 34, 10);
-      g.addColorStop(0, '#f3d0b5');
-      g.addColorStop(0.5, '#fae1cc');
-      g.addColorStop(1, '#e8bc9b');
-      ctx.fillStyle = g;
-      ctx.strokeStyle = '#c49370';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.roundRect(-34, -10.5, 68, 21, 9);
-      ctx.fill();
-      ctx.stroke();
+      if (style === 'duct') {
+        // Lv.3–4：银灰工业电工胶布
+        const g = ctx.createLinearGradient(-34, -10, 34, 10);
+        g.addColorStop(0, '#94a3b8');
+        g.addColorStop(0.45, '#e2e8f0');
+        g.addColorStop(1, '#64748b');
+        ctx.fillStyle = g;
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(-34, -10.5, 68, 21, 3);
+        ctx.fill();
+        ctx.stroke();
 
-      ctx.shadowColor = 'transparent';
-      // 中央无菌纱布垫
-      ctx.fillStyle = '#fff5ec';
-      ctx.strokeStyle = 'rgba(180, 128, 92, 0.45)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(-13, -7.5, 26, 15, 3);
-      ctx.fill();
-      ctx.stroke();
-
-      // 两侧透气小圆孔
-      ctx.fillStyle = 'rgba(165, 112, 78, 0.42)';
-      for (const sx of [-26, -21, 21, 26]) {
-        for (const sy of [-4.2, 0, 4.2]) {
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+        ctx.fillRect(-31, -7.5, 62, 4.5);
+        ctx.strokeStyle = 'rgba(71, 85, 105, 0.35)';
+        ctx.lineWidth = 1;
+        for (let sx = -26; sx <= 26; sx += 7) {
           ctx.beginPath();
-          ctx.arc(sx, sy, 1.05, 0, Math.PI * 2);
+          ctx.moveTo(sx, -9);
+          ctx.lineTo(sx, 9);
+          ctx.stroke();
+        }
+      } else if (style === 'hazard') {
+        // Lv.5–6：镶钻黄黑核危警示贴
+        ctx.fillStyle = '#facc15';
+        ctx.strokeStyle = '#18181b';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(-34, -10.5, 68, 21, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.shadowColor = 'transparent';
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(-34, -10.5, 68, 21, 4);
+        ctx.clip();
+        ctx.fillStyle = '#18181b';
+        for (let sx = -32; sx <= 30; sx += 12) {
+          ctx.beginPath();
+          ctx.moveTo(sx, -11);
+          ctx.lineTo(sx + 5.5, -11);
+          ctx.lineTo(sx + 10.5, 11);
+          ctx.lineTo(sx + 5, 11);
+          ctx.closePath();
           ctx.fill();
+        }
+        ctx.restore();
+
+        // 两端闪亮钻石铆钉
+        for (const sx of [-26, 26]) {
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(sx, -4.4);
+          ctx.lineTo(sx + 4.4, 0);
+          ctx.lineTo(sx, 4.4);
+          ctx.lineTo(sx - 4.4, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        // Lv.1–2：肉粉暖米色医用创可贴主体
+        const g = ctx.createLinearGradient(-34, -10, 34, 10);
+        g.addColorStop(0, '#f3d0b5');
+        g.addColorStop(0.5, '#fae1cc');
+        g.addColorStop(1, '#e8bc9b');
+        ctx.fillStyle = g;
+        ctx.strokeStyle = '#c49370';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(-34, -10.5, 68, 21, 9);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = '#fff5ec';
+        ctx.strokeStyle = 'rgba(180, 128, 92, 0.45)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(-13, -7.5, 26, 15, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(165, 112, 78, 0.42)';
+        for (const sx of [-26, -21, 21, 26]) {
+          for (const sy of [-4.2, 0, 4.2]) {
+            ctx.beginPath();
+            ctx.arc(sx, sy, 1.05, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
       ctx.restore();
@@ -334,10 +430,19 @@ export class OverloadBlowoutDirector {
     const cy = landmarks.logo.y;
     const b = landmarks.bounds;
 
-    // 1. 强力左上方后坐力弹飞！
+    // 1. 强力左上方后坐力弹飞 + 同步通知成长视觉掀飞墨镜/403光环变502/甩飞旧创可贴！
     this.recoilVel.x = -260;
     this.recoilVel.y = -155;
     this.onLaunchHat?.();
+    this.onBlowoutPhase?.('erupt', {
+      level: this.growthLevel,
+      hadBandaid: this._hadBandaidBeforeBlowout,
+      logo: landmarks.logo,
+    });
+    const tier = getGrowthTier(this.growthLevel);
+    if (this.growthLevel >= 3) {
+      this.onQuip?.(tier.blowoutQuips.erupt, 'sweat', 1800);
+    }
     this.onSfx?.('erupt');
 
     // 2. 喷出所有肚里运行中的任务光球，按扇形弹射并悬停散落在右侧桌面！
@@ -388,15 +493,8 @@ export class OverloadBlowoutDirector {
       });
     });
 
-    // 3. 喷出抽象纸片（429 / OOM / TOKEN / 502 / 漏了!）
-    const tags = [
-      ['429', '#fef2f2', '#dc2626'],
-      ['OOM', '#fffbeb', '#d97706'],
-      ['TOKEN', '#eff6ff', '#2563eb'],
-      ['502', '#fdf2f8', '#db2777'],
-      ['漏了!', '#fefce8', '#ca8a04'],
-      ['LIMIT', '#f5f3ff', '#7c3aed'],
-    ];
+    // 3. 喷出当前成长段位专属抽象纸片/钞票/圣印（保留与真实运行任务光球同步飞出！）
+    const tags = resolveBlowoutDebrisSpecs(this.growthLevel);
     tags.forEach(([label, bg, fg], i) => {
       const sp = new PIXI.Sprite(this._getPaperTexture(label, bg, fg));
       sp.anchor.set(0.5);
@@ -451,8 +549,11 @@ export class OverloadBlowoutDirector {
     this.recoilOffset.x += this.recoilVel.x * dtSec;
     this.recoilOffset.y += this.recoilVel.y * dtSec;
 
-    // 创可贴平滑显隐（每帧兜底校验：一旦运行任务数降回阈值以下且非强制预览，立即自动撕掉创可贴恢复原状！）
-    if (!this.forceBandaid && !this.active && queues && queues.running.length < this.threshold) {
+    // 创可贴平滑显隐（每帧兜底校验：非测试保留期内，一旦运行任务数降回阈值以下且非强制预览，立即自动撕掉创可贴恢复原状！）
+    if (this.demoBandaidHoldTimer > 0) {
+      this.demoBandaidHoldTimer = Math.max(0, this.demoBandaidHoldTimer - dtSec);
+    }
+    if (!this.forceBandaid && !this.active && this.demoBandaidHoldTimer <= 0 && queues && queues.running.length < this.threshold) {
       this.showBandaid = false;
       if (queues.running.length === 0) {
         this.lastRunCount = 0;
@@ -556,7 +657,9 @@ export class OverloadBlowoutDirector {
       if (this.phaseTime >= 1.55) {
         this.phase = 'vacuum';
         this.phaseTime = 0;
-        this.onQuip?.('对不起对不起！！刚才一时没忍住全漏出来了 💦', 'sweat', 2200);
+        this.onBlowoutPhase?.('vacuum', { level: this.growthLevel, logo: landmarks.logo });
+        const tier = getGrowthTier(this.growthLevel);
+        this.onQuip?.(tier.blowoutQuips.vacuum, 'sweat', 2200);
         // 锁定每个任务球开始倒吸时的起点
         for (const o of this.ejectedOrbs) {
           o.sx = o.x;
@@ -649,8 +752,14 @@ export class OverloadBlowoutDirector {
         this.phase = 'aftermath';
         this.phaseTime = 0;
         this.showBandaid = this.bandaidEnabled;
+        if (this.bandaidEnabled && (!queues || queues.running.length < this.threshold)) {
+          this.demoBandaidHoldTimer = 4.5;
+        }
         this._clearDynamicSprites();
-        this.onQuip?.('呼…全捡回来了，假装刚才什么都没发生过… 🩹', 'sweat', 3400);
+        this.onBlowoutPhase?.('aftermath', { level: this.growthLevel, logo: landmarks.logo });
+        this.onBlowoutSurvived?.();
+        const tier = getGrowthTier(this.growthLevel);
+        this.onQuip?.(tier.blowoutQuips.aftermath, 'sweat', 3400);
       }
 
       return {
@@ -671,6 +780,7 @@ export class OverloadBlowoutDirector {
       if (this.phaseTime >= 1.1) {
         this.active = false;
         this.phase = 'idle';
+        this.onBlowoutPhase?.('idle', { level: this.growthLevel, logo: landmarks.logo });
       }
       return {
         override: true,

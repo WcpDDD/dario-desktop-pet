@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { classifyTemperature, getGrowthTier } from './growthCatalog.js';
 
 const pluginGrid = document.getElementById('plugin-grid');
 const lblHookBin = document.getElementById('lbl-hook-bin');
@@ -719,13 +720,16 @@ async function init() {
   ]);
   syncSettingsUI(settings);
   renderQueues(snap);
-  await Promise.all([refreshPlugins(), refreshSkins(), refreshAxPermission()]);
+  await Promise.all([refreshPlugins(), refreshSkins(), refreshAxPermission(), refreshGrowth()]);
 
   await listen('pet-queue-event', (ev) => {
     if (ev.payload?.snapshot) renderQueues(ev.payload.snapshot);
   });
   await listen('pet-settings-changed', (ev) => {
     if (ev.payload) syncSettingsUI(ev.payload);
+  });
+  await listen('pet-growth-changed', (ev) => {
+    if (ev.payload) renderGrowth(ev.payload);
   });
   await listen('pet-plugins-changed', () => {
     refreshPlugins();
@@ -734,5 +738,161 @@ async function init() {
     refreshSkins();
   });
 }
+
+// --- 🏆 零膨胀双轨成长档案面板 ---
+let currentGrowthSnap = null;
+const tabGrowthLv = document.getElementById('tab-growth-lv');
+const gRankBadge = document.getElementById('g-rank-badge');
+const gRankTitle = document.getElementById('g-rank-title');
+const gTempPill = document.getElementById('g-temp-pill');
+const gXpLabel = document.getElementById('g-xp-label');
+const gXpPct = document.getElementById('g-xp-pct');
+const gXpFill = document.getElementById('g-xp-fill');
+const gStatTotal = document.getElementById('g-stat-total');
+const gStatToday = document.getElementById('g-stat-today');
+const gStatDays = document.getElementById('g-stat-days');
+const gStatBlowouts = document.getElementById('g-stat-blowouts');
+const gStatSubs = document.getElementById('g-stat-subs');
+const gStatLimits = document.getElementById('g-stat-limits');
+const chkGEnabled = document.getElementById('chk-g-enabled');
+const chkGLanyard = document.getElementById('chk-g-lanyard');
+const chkGGlasses = document.getElementById('chk-g-glasses');
+const chkGHalo = document.getElementById('chk-g-halo');
+const drTier = document.getElementById('dr-tier');
+const drEff = document.getElementById('dr-eff');
+const drTemp = document.getElementById('dr-temp');
+const drBandaid = document.getElementById('dr-bandaid');
+const drFeatures = document.getElementById('dr-features');
+const drStamps = document.getElementById('dr-stamps');
+
+function renderGrowth(snap) {
+  if (!snap) return;
+  currentGrowthSnap = snap;
+  const realTier = getGrowthTier(snap.level);
+  const effTier = getGrowthTier(snap.effectiveLevel || snap.level);
+  const tState = classifyTemperature(snap.effectiveTemp ?? snap.temperature);
+
+  if (tabGrowthLv) tabGrowthLv.textContent = effTier.code;
+  if (gRankBadge) gRankBadge.textContent = `${realTier.code} · ${realTier.shortName}`;
+  if (gRankTitle) gRankTitle.textContent = effTier.title + (snap.config?.previewLevel ? `（预览中 · 真实 ${realTier.code}）` : '');
+  if (gTempPill) gTempPill.textContent = `${Math.round(snap.effectiveTemp ?? snap.temperature)}°C · ${tState.label}`;
+  if (gXpLabel) {
+    gXpLabel.textContent = snap.nextLevelXp
+      ? `永久经验 ${snap.xp} / ${snap.nextLevelXp} XP`
+      : `永久经验 ${snap.xp} XP（已达闭源教皇满级）`;
+  }
+  if (gXpPct) gXpPct.textContent = `${Math.round(snap.progressPct || 0)}%`;
+  if (gXpFill) gXpFill.style.width = `${Math.min(100, Math.max(0, snap.progressPct || 0))}%`;
+
+  if (gStatTotal) gStatTotal.textContent = String(snap.totalTasks || 0);
+  if (gStatToday) gStatToday.textContent = String(snap.todayTasks || 0);
+  if (gStatDays) gStatDays.textContent = String(snap.activeDays || 1);
+  if (gStatBlowouts) gStatBlowouts.textContent = String(snap.blowoutsSurvived || 0);
+  if (gStatSubs) gStatSubs.textContent = String(snap.subagentsHerded || 0);
+  if (gStatLimits) gStatLimits.textContent = String(snap.rateLimitsHit || 0);
+
+  const cfg = snap.config || {};
+  if (chkGEnabled) chkGEnabled.checked = cfg.enabled !== false;
+  if (chkGLanyard) chkGLanyard.checked = cfg.showLanyard !== false;
+  if (chkGGlasses) chkGGlasses.checked = cfg.showGlassesFx !== false;
+  if (chkGHalo) chkGHalo.checked = cfg.showHalo !== false;
+
+  const activePreviewLv = cfg.previewLevel || 0;
+  document.querySelectorAll('[data-g-preview]').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.gPreview) === activePreviewLv);
+  });
+  const activePreviewTemp = typeof cfg.previewTemp === 'number' ? Math.round(cfg.previewTemp) : -1;
+  document.querySelectorAll('[data-g-temp]').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.gTemp) === activePreviewTemp);
+  });
+
+  if (drTier) drTier.textContent = `${realTier.code} · ${realTier.shortName}`;
+  if (drEff) drEff.textContent = cfg.previewLevel ? `${effTier.code} (预览)` : `${realTier.code} (真实)`;
+  if (drTemp) drTemp.textContent = `${Math.round(snap.effectiveTemp ?? snap.temperature)}°C · ${tState.label}`;
+  if (drBandaid) drBandaid.textContent = effTier.bandaidName;
+  if (drFeatures) {
+    drFeatures.innerHTML = effTier.features.map((f) => `<div>✓ ${f}</div>`).join('');
+  }
+  if (drStamps) {
+    const stamps = Array.isArray(snap.stamps) && snap.stamps.length > 0 ? snap.stamps : [realTier.receiptStamp];
+    drStamps.innerHTML = stamps.map((s) => `<span class="dr-stamp-chip">★ ${s} ★</span>`).join('');
+  }
+}
+
+async function refreshGrowth() {
+  const snap = await invoke('get_growth_state').catch(() => null);
+  if (snap) renderGrowth(snap);
+}
+
+async function pushGrowthConfig(patch = {}) {
+  const cur = currentGrowthSnap?.config || {
+    enabled: true,
+    previewLevel: null,
+    previewTemp: null,
+    showLanyard: true,
+    showGlassesFx: true,
+    showHalo: true,
+  };
+  const next = { ...cur, ...patch };
+  const snap = await invoke('set_growth_config', { config: next }).catch(() => null);
+  if (snap) renderGrowth(snap);
+}
+
+document.querySelectorAll('[data-g-preview]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const lv = Number(btn.dataset.gPreview);
+    pushGrowthConfig({ previewLevel: lv > 0 ? lv : null });
+  });
+});
+
+document.querySelectorAll('[data-g-temp]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const t = Number(btn.dataset.gTemp);
+    pushGrowthConfig({ previewTemp: t >= 0 ? t : null });
+  });
+});
+
+chkGEnabled?.addEventListener('change', () => pushGrowthConfig({ enabled: chkGEnabled.checked }));
+chkGLanyard?.addEventListener('change', () => pushGrowthConfig({ showLanyard: chkGLanyard.checked }));
+chkGGlasses?.addEventListener('change', () => pushGrowthConfig({ showGlassesFx: chkGGlasses.checked }));
+chkGHalo?.addEventListener('change', () => pushGrowthConfig({ showHalo: chkGHalo.checked }));
+
+document.getElementById('btn-g-blowout')?.addEventListener('click', async () => {
+  await invoke('trigger_growth_effect', { effect: 'blowout' }).catch(() => {});
+  showToast('💥 已触发当前段位 4 幕过载炸肛（喷出任务 → 倒吸 → 贴段位创可贴）！');
+});
+document.getElementById('btn-g-upgrade')?.addEventListener('click', async () => {
+  await invoke('trigger_growth_effect', { effect: 'upgrade' }).catch(() => {});
+});
+document.getElementById('btn-g-panic')?.addEventListener('click', async () => {
+  await invoke('trigger_growth_effect', { effect: 'panic' }).catch(() => {});
+});
+document.getElementById('btn-g-sim-task')?.addEventListener('click', async () => {
+  const snap = await invoke('trigger_growth_action', {
+    payload: { action: 'simulate_task', durationSecs: 180, count: 1 },
+  }).catch(() => null);
+  if (snap) {
+    renderGrowth(snap);
+    showToast(`✓ 已模拟完成 1 单长任务（当前 ${snap.xp} XP · ${Math.round(snap.temperature)}°C）`);
+  }
+});
+document.getElementById('btn-g-sim-idle')?.addEventListener('click', async () => {
+  const snap = await invoke('trigger_growth_action', {
+    payload: { action: 'simulate_idle', idleHours: 48 },
+  }).catch(() => null);
+  if (snap) {
+    renderGrowth(snap);
+    showToast(`❄️ 已模拟离线 48h：温度降至 ${Math.round(snap.temperature)}°C，永久段位仍稳稳 Lv.${snap.level}！`);
+  }
+});
+document.getElementById('btn-g-reset')?.addEventListener('click', async () => {
+  const snap = await invoke('trigger_growth_action', {
+    payload: { action: 'reset' },
+  }).catch(() => null);
+  if (snap) {
+    renderGrowth(snap);
+    showToast('↺ 成长经验与印章已重置回 Lv.1');
+  }
+});
 
 init();

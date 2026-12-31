@@ -371,6 +371,51 @@ class MicroSfx {
     o.connect(g).connect(ctx.destination);
     o.start(t); o.stop(t + 0.2);
   }
+  playGrowthUpgrade(level = 1) {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const base = 380 + (Number(level) || 1) * 50;
+    [base, base * 1.25, base * 1.5, base * 2].forEach((freq, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = i === 3 ? 'triangle' : 'sine';
+      const st = t + i * 0.055;
+      o.frequency.setValueAtTime(freq, st);
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(0.07, st + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.24);
+      o.connect(g).connect(ctx.destination);
+      o.start(st); o.stop(st + 0.25);
+    });
+  }
+  playGrowthPanic() {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(520, t);
+    o.frequency.exponentialRampToValueAtTime(165, t + 0.40);
+    g.gain.setValueAtTime(0.06, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + 0.43);
+  }
+  playGrowthCoins() {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    [1180, 1520, 1980].forEach((freq, idx) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      const st = t + 0.05 + idx * 0.05;
+      o.frequency.setValueAtTime(freq, st);
+      g.gain.setValueAtTime(0.05, st);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.22);
+      o.connect(g).connect(ctx.destination);
+      o.start(st); o.stop(st + 0.23);
+    });
+  }
   playDafeilongWhip() {
     const ctx = this._ctx();
     if (!ctx) return;
@@ -658,6 +703,14 @@ const renderer = new DarioPetRenderer(
       else if (kind === 'logo_stuff') sfx.playLogoStuff();
       else if (kind === 'mouth_barf') sfx.playMouthBarf();
       else if (kind === 'bandaid_slap') sfx.playBandaidSlap();
+      else if (kind === 'growth_upgrade') sfx.playGrowthUpgrade(idx);
+      else if (kind === 'growth_panic') sfx.playGrowthPanic();
+      else if (kind === 'growth_coins') sfx.playGrowthCoins();
+    },
+    onBlowoutSurvived: () => {
+      if (isTauri) {
+        invoke('record_growth_blowout').catch(() => {});
+      }
     },
   }
 );
@@ -993,6 +1046,8 @@ function tick() {
 
   const swapBounce = renderer.skinManager.getSwapBounceScale();
   const sq = renderer.getVisitorSquash();
+  const gSx = renderer.growthVisuals?.scaleX ?? 1.0;
+  const gSy = renderer.growthVisuals?.scaleY ?? 1.0;
   const effectivePetScale = petScale * (1 - taikoLerp) + Math.min(petScale, 0.76) * taikoLerp;
   const tkSx = taikoGame.active ? taikoHit.scaleX : 1.0;
   const tkSy = taikoGame.active ? taikoHit.scaleY : 1.0;
@@ -1003,8 +1058,8 @@ function tick() {
 
   l2dModel.rotation = taikoGame.active ? taikoHit.tiltAngle : 0;
   l2dModel.scale.set(
-    baseScale * effectivePetScale * swapBounce.sx * sq.sx * tkSx,
-    baseScale * effectivePetScale * swapBounce.sy * sq.sy * tkSy
+    baseScale * effectivePetScale * swapBounce.sx * sq.sx * tkSx * gSx,
+    baseScale * effectivePetScale * swapBounce.sy * sq.sy * tkSy * gSy
   );
   l2dModel.position.set(
     basePosX + renderer.shakeOffset.x + renderer.blowout.recoilOffset.x + tkOffX,
@@ -1134,11 +1189,12 @@ async function init() {
   }
 
   if (isTauri) {
-    const [initState, initSettings, initSkins, initAgentProfiles] = await Promise.all([
+    const [initState, initSettings, initSkins, initAgentProfiles, initGrowth] = await Promise.all([
       invoke('get_state').catch(() => ({ running: [], completed: [] })),
       invoke('get_settings').catch(() => null),
       invoke('list_skins').catch(() => null),
       invoke('list_agent_profiles').catch(() => null),
+      invoke('get_growth_state').catch(() => null),
     ]);
     queues = initState;
     if (Array.isArray(initSkins) && initSkins.length > 0) {
@@ -1146,6 +1202,9 @@ async function init() {
     }
     if (Array.isArray(initAgentProfiles) && initAgentProfiles.length > 0) {
       renderer.setAgentProfiles(initAgentProfiles);
+    }
+    if (initGrowth) {
+      renderer.applyGrowthSnapshot(initGrowth, { silent: true });
     }
     if (initSettings) {
       currentSettings = initSettings;
@@ -1221,6 +1280,36 @@ async function init() {
       if (taikoGame.active) return;
       if (mode === 'reset') rollCall.previewReset();
       else rollCall.preview(queues.running);
+    });
+    await listen('pet-growth-changed', (ev) => {
+      if (ev.payload) {
+        renderer.applyGrowthSnapshot(ev.payload, { silent: false });
+      }
+    });
+    await listen('pet-trigger-growth-effect', (ev) => {
+      const eff = typeof ev.payload === 'string' ? ev.payload : 'upgrade';
+      if (taikoGame.active) return;
+      if (eff === 'panic') {
+        renderer.growthVisuals.triggerOpenSourcePanic();
+      } else if (eff === 'blowout') {
+        renderer.blowout.cooldown = 0;
+        const fakeTasks =
+          queues.running && queues.running.length >= 3
+            ? queues.running
+            : Array.from({ length: Math.max(renderer.blowout.threshold || 6, 6) }, (_, i) => ({
+                id: `growth_blowout_demo_${i}`,
+                agent: ['claude-code', 'codex', 'cursor', 'antigravity', 'dsh', 'opencode'][i % 6],
+                title: `炸肛压力测试 #${i + 1}`,
+                visual: {
+                  code: ['CC', 'CX', 'CU', 'AG', 'DS', 'OC'][i % 6],
+                  short: ['Claude', 'Codex', 'Cursor', 'AGY', 'DSH', 'OC'][i % 6],
+                  hex: ['#ea580c', '#10b981', '#3b82f6', '#8b5cf6', '#f59e0b', '#ec4899'][i % 6],
+                },
+              }));
+        renderer.triggerOverloadBlowout(fakeTasks, landmarks);
+      } else {
+        renderer.growthVisuals.triggerUpgradeShow(true);
+      }
     });
     await listen('pet-cursor-gaze', (ev) => {
       const g = ev.payload;

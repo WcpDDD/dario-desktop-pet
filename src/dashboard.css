@@ -746,3 +746,212 @@ code {
   display: flex;
   justify-content: flex-end;
 }
+
+/* --- 零膨胀双轨成长档案 & 算力体检小票 --- */
+.growth-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 820px) {
+  .growth-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.growth-hero-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.badge-growth-rank {
+  background: linear-gradient(135deg, rgba(234, 88, 12, 0.35), rgba(234, 179, 8, 0.35));
+  border: 1px solid rgba(250, 204, 21, 0.6);
+  color: #fef08a;
+  font-size: 11px;
+}
+
+.growth-temp-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+.growth-xp-wrap {
+  margin-bottom: 12px;
+}
+
+.growth-xp-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  margin-bottom: 5px;
+}
+
+.growth-xp-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.8);
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.growth-xp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f97316, #facc15);
+  transition: width 0.25s ease;
+}
+
+.growth-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.gm-box {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gm-box span {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.gm-box strong {
+  font-size: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #fde68a;
+}
+
+.growth-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 10px 0;
+}
+
+.growth-section-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.growth-preview-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.growth-preview-row .btn.active {
+  background: rgba(234, 179, 8, 0.3);
+  border-color: #facc15;
+  color: #fef08a;
+}
+
+.growth-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.growth-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.growth-receipt-card {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.dash-receipt {
+  background: #fffdf5;
+  color: #1c1917;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  padding: 14px 16px;
+  border-radius: 6px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(180, 140, 90, 0.28);
+}
+
+.dr-head {
+  font-weight: 800;
+  color: #9a3412;
+  text-align: center;
+  font-size: 12.5px;
+}
+
+.dr-dash {
+  color: #a8a29e;
+  font-size: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  margin: 4px 0;
+}
+
+.dr-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dr-row span {
+  color: #57534e;
+}
+
+.dr-features {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #44403c;
+  font-size: 11px;
+}
+
+.dr-stamps-title {
+  font-size: 10.5px;
+  color: #78716c;
+  margin-bottom: 5px;
+}
+
+.dr-stamps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.dr-stamp-chip {
+  padding: 2px 6px;
+  border: 1px dashed #dc2626;
+  color: #dc2626;
+  font-size: 10.5px;
+  font-weight: 800;
+  border-radius: 3px;
+}
+
+.dr-foot {
+  text-align: center;
+  color: #78716c;
+  font-size: 10px;
+}

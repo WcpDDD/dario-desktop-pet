@@ -1,3 +1,4 @@
+use crate::growth::{GrowthActionPayload, GrowthSnapshot};
 use crate::models::{HookPayload, PetEventEnvelope, QueueSnapshot};
 use axum::{
     extract::{Path as AxumPath, State},
@@ -13,12 +14,15 @@ pub trait ServerCallbacks: Send + Sync + 'static {
     fn on_hook(&self, payload: HookPayload) -> PetEventEnvelope;
     fn on_pop(&self, task_id: Option<String>) -> Option<PetEventEnvelope>;
     fn get_snapshot(&self) -> QueueSnapshot;
+    fn get_growth(&self) -> GrowthSnapshot;
+    fn on_growth_action(&self, payload: GrowthActionPayload) -> GrowthSnapshot;
 }
 
 pub fn build_router(cb: Arc<dyn ServerCallbacks>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/state", get(get_state))
+        .route("/api/growth", get(get_growth).post(post_growth))
         .route("/api/hook", post(post_hook))
         .route("/api/pop", post(post_pop))
         .route("/api/skins/:skin_id/:file_name", get(get_skin_asset))
@@ -38,6 +42,17 @@ async fn health() -> Json<Value> {
 
 async fn get_state(State(cb): State<Arc<dyn ServerCallbacks>>) -> Json<QueueSnapshot> {
     Json(cb.get_snapshot())
+}
+
+async fn get_growth(State(cb): State<Arc<dyn ServerCallbacks>>) -> Json<GrowthSnapshot> {
+    Json(cb.get_growth())
+}
+
+async fn post_growth(
+    State(cb): State<Arc<dyn ServerCallbacks>>,
+    Json(payload): Json<GrowthActionPayload>,
+) -> Json<GrowthSnapshot> {
+    Json(cb.on_growth_action(payload))
 }
 
 async fn post_hook(

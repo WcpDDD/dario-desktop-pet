@@ -1,5 +1,6 @@
 import * as PIXI from 'pixi.js';
 import { DarioSkinManager } from './christmasOutfit.js';
+import { DarioGrowthVisuals } from './growthVisuals.js';
 import { OverloadBlowoutDirector } from './overloadBlowout.js';
 import { DafeiyuMaidFeeder } from './dafeiyuFeeder.js';
 import { DafeilongWhipFeeder } from './dafeilongFeeder.js';
@@ -59,6 +60,13 @@ export class DarioPetRenderer {
 
     this.skinManager = new DarioSkinManager(this.container);
     this.christmasOutfit = this.skinManager;
+    this.growthVisuals = new DarioGrowthVisuals(this.container, {
+      onQuip: (text, style, dur) => this.hooks.onQuip?.(text, style, dur),
+      onSfx: (kind, idx) => this.hooks.onSfx?.(kind, idx),
+    });
+    this.skinManager.setTextureDecorator((skinId, baseTex) =>
+      this.growthVisuals.decorateTexture(skinId, baseTex)
+    );
     this.watermelonMax = 5;
     this.lastHeadAngleX = 0;
     this.lastHeadAngleY = 0;
@@ -68,6 +76,8 @@ export class DarioPetRenderer {
       onQuip: (text, style, dur) => this.hooks.onQuip?.(text, style, dur),
       onSfx: (kind, idx) => this.hooks.onSfx?.(kind, idx),
       onLaunchHat: () => this.skinManager.launchHat(),
+      onBlowoutPhase: (phase, info) => this.growthVisuals.onBlowoutPhase(phase, info),
+      onBlowoutSurvived: () => this.hooks.onBlowoutSurvived?.(),
     });
 
     this.dafeiyu = new DafeiyuMaidFeeder(this.container, {
@@ -190,6 +200,7 @@ export class DarioPetRenderer {
 
   attachModel(l2dModel) {
     this.skinManager.attachModel(l2dModel);
+    this.growthVisuals.attachModel(l2dModel);
   }
 
   setSkinCatalog(skinsList) {
@@ -198,6 +209,14 @@ export class DarioPetRenderer {
 
   setSkin(skinId, withBounce = true) {
     this.skinManager.setSkin(skinId, withBounce);
+    this.growthVisuals.syncTextureWithSkin(this.skinManager);
+  }
+
+  applyGrowthSnapshot(snap, opts = {}) {
+    if (!snap) return;
+    this.growthVisuals.applySnapshot(snap, opts);
+    this.blowout.setGrowthLevel(this.growthVisuals.enabled ? this.growthVisuals.level : 1);
+    this.growthVisuals.syncTextureWithSkin(this.skinManager);
   }
 
   setChristmasDress(enabled, withBounce = true) {
@@ -489,7 +508,11 @@ export class DarioPetRenderer {
   }
 
   getBellyOrbTexture(task) {
-    const v = task.visual || { code: 'AG', hex: '#f97316' };
+    const rawV = task?.visual || {};
+    const v = {
+      code: rawV.code || rawV.short || 'AG',
+      hex: rawV.hex || rawV.color || '#f97316',
+    };
     const children = activeHelpersCount(task);
     const badge = children > 9 ? '9+' : children;
     const key = `orb:${v.code}:${v.hex}:${badge}`;
@@ -1216,6 +1239,7 @@ export class DarioPetRenderer {
       this.app.renderer.screen.width,
       this.app.renderer.screen.height
     );
+    this.growthVisuals.applyModelReactions(coreModel, dtSec, { blowoutActive: Boolean(this.blowout.active) });
     if (bo.override) {
       targetAperture = bo.targetAperture;
       targetBulge = bo.targetBulge;
@@ -1258,6 +1282,10 @@ export class DarioPetRenderer {
       this.shakeOffset.x += this.customFeeder.darioKick.x;
       this.shakeOffset.y += this.customFeeder.darioKick.y;
     }
+    if (this.growthVisuals) {
+      this.shakeOffset.x += this.growthVisuals.shakeOffset.x;
+      this.shakeOffset.y += this.growthVisuals.shakeOffset.y;
+    }
     this.lastHeadAngleX = coreModel.getParameterValueById('ParamAngleX') || 0;
     this.lastHeadAngleY = coreModel.getParameterValueById('ParamAngleY') || 0;
   }
@@ -1271,6 +1299,7 @@ export class DarioPetRenderer {
       headAngleX: this.lastHeadAngleX,
       headAngleY: this.lastHeadAngleY,
     });
+    this.growthVisuals.update(dtSec, landmarks, { skinManager: this.skinManager });
     const effRunRender = this.feedDirector.served(queues.running);
     this._renderBellyDigestion(dtSec, effRunRender, landmarks);
     this._renderSideCompletedDock(dtSec, queues.completed, landmarks);
