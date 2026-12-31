@@ -30,6 +30,7 @@ axum = "0.7"
 dirs = "5"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -37,7 +38,6 @@ objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSApplica
 tauri-nspanel = "2.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

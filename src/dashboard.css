@@ -238,6 +238,12 @@ body {
   color: var(--muted);
 }
 
+.tag.subagent {
+  background: rgba(168, 85, 247, 0.16);
+  color: #d8b4fe;
+  border: 1px solid rgba(168, 85, 247, 0.32);
+}
+
 .plugin-feeder-row {
   display: flex;
   align-items: center;
@@ -390,6 +396,12 @@ code {
   font-size: 10.5px;
   color: var(--muted);
   word-break: break-all;
+}
+
+.tag.subagent {
+  background: rgba(168, 85, 247, 0.16);
+  color: #d8b4fe;
+  border: 1px solid rgba(168, 85, 247, 0.32);
 }
 
 .plugin-feeder-row {

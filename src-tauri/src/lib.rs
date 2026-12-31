@@ -802,6 +802,17 @@ fn open_agents_dir() -> Result<String, String> {
 }
 
 #[tauri::command]
+fn trigger_rollcall_preview(app: AppHandle, mode: Option<String>) {
+    let m = mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rollcall")
+        .to_string();
+    let _ = app.emit("pet-trigger-rollcall", m);
+}
+
+#[tauri::command]
 fn trigger_agent_feeder_test(core: State<'_, Arc<AppCore>>, agent_id: String) {
     let clean = agent_id.trim();
     let ag = if clean.is_empty() { "dsh" } else { clean };
@@ -1498,6 +1509,7 @@ pub fn run() {
             set_agent_feeder_override,
             open_agents_dir,
             trigger_agent_feeder_test,
+            trigger_rollcall_preview,
             install_agent_plugin,
             uninstall_agent_plugin,
             install_all_detected_plugins,

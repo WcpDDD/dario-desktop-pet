@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 184 166" fill="none" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+  <defs>
+    <radialGradient id="fur" cx=".32" cy=".2" r=".8">
+      <stop stop-color="#b27897"/><stop offset=".46" stop-color="#6d4267"/><stop offset=".83" stop-color="#452740"/><stop offset="1" stop-color="#26172c"/>
+    </radialGradient>
+    <linearGradient id="ink" x2=".3" y2="1">
+      <stop stop-color="#754b70"/><stop offset=".47" stop-color="#422947"/><stop offset="1" stop-color="#211527"/>
+    </linearGradient>
+    <linearGradient id="foil" x2=".1" y2="1">
+      <stop stop-color="#fff3c4"/><stop offset=".35" stop-color="#ffca75"/><stop offset=".74" stop-color="#e3833f"/><stop offset="1" stop-color="#ffe0a1"/>
+    </linearGradient>
+    <radialGradient id="eye" cy=".72" r=".72">
+      <stop stop-color="#ffe19b"/><stop offset=".62" stop-color="#ff9f44"/><stop offset="1" stop-color="#cb4e36"/>
+    </radialGradient>
+    <linearGradient id="lens" x2=".7" y2="1">
+      <stop stop-color="#fff" stop-opacity=".92"/><stop offset=".48" stop-color="#bfecff" stop-opacity=".47"/><stop offset="1" stop-color="#d3ebff" stop-opacity=".18"/>
+    </linearGradient>
+    <g id="goggle">
+      <circle r="21" fill="#29172b" stroke="#261427" stroke-width="6"/>
+      <circle r="20" stroke="url(#foil)" stroke-width="3.7"/>
+      <ellipse cy="2" rx="14" ry="13" fill="url(#eye)"/>
+      <g class="pupil">
+        <ellipse cx="6" cy="1" rx="6.2" ry="10" fill="#261331"/>
+        <circle cx="8" cy="-3" r="2.5" fill="#fff"/>
+      </g>
+      <path d="M-14 -7Q-12 -12 -6 -14" stroke="#fff1cf" stroke-width="2.8"/>
+    </g>
+  </defs>
+  <ellipse cx="79" cy="156" rx="58" ry="8" fill="#1c0a21" opacity=".18"/>
+  <g stroke="#2d192b" stroke-width="3">
+    <path class="boot" fill="url(#foil)" d="M48 137q-16 17-3 19l20-1q13-4-2-15Z"/>
+    <path class="boot" fill="url(#foil)" d="M94 136q-14 19 0 21h18q17-2-4-19Z"/>
+    <path fill="url(#fur)" stroke="#ef9c6b" d="M31 82Q8 66 13 34Q29 36 44 49Q79 16 111 48Q125 35 138 35Q144 61 127 83C150 119 117 149 79 149S8 128 31 82Z"/>
+    <path fill="url(#ink)" d="M30 98Q74 111 120 97L131 130Q81 161 26 132Z"/>
+    <path fill="#ffe1b3" d="M66 100L81 133L104 100"/>
+    <path fill="#c0513d" stroke-width="2" d="M81 104l12 2-5 8 1 11-8 7-4-11 6-9Z"/>
+    <path fill="#583858" d="M57 94l-10 22 12-2-6 8 27 11Zm52 0 9 22-11-2 5 8-30 11Z"/>
+    <path stroke="#301532" stroke-width="2" fill="url(#fur)" d="M24 74C19 22 133 11 135 71Q140 94 114 101L118 105Q94 110 83 103Q61 113 41 106L47 102Q23 99 24 74Z"/>
+  </g>
+  <g class="inspection-eyes">
+    <path stroke="#34172c" stroke-width="9" d="M74 75q9-8 15 0"/>
+    <path stroke="url(#foil)" stroke-width="4" d="M74 75q9-8 15 0"/>
+    <use href="#goggle" x="56" y="75"/><use href="#goggle" x="107" y="75"/>
+    <path class="brows" d="M40 64L70 72M94 72L121 63" stroke="#32172d" stroke-width="8"/>
+    <path d="M75 91Q82 84 91 90L83 100Z" fill="url(#foil)" stroke="#381528" stroke-width="2.8"/>
+  </g>
+  <g class="cap">
+    <path fill="url(#ink)" stroke="#f4a15b" stroke-width="2.5" d="M26 44Q-1 24 42 14L73 4Q87 0 101 8L128 20Q150 32 128 42L124 51Q81 44 31 54Z"/>
+    <path d="M28 41Q74 22 130 39L127 47Q68 40 30 51Z" fill="url(#foil)"/>
+    <path d="M32 51Q73 37 127 46Q129 51 119 54Q87 61 39 56Z" fill="#291627" stroke="#6e4653" stroke-width="2"/>
+    <path d="M48 52Q61 47 78 48" stroke="#f8cfb0" stroke-width="2.5" opacity=".8"/>
+    <g transform="translate(80 25) rotate(-4)" stroke="url(#foil)" stroke-width="4.3">
+      <path d="M0-12V12M-12 0H12M-8-8L8 8M-8 8L8-8"/>
+    </g>
+  </g>
+  <g transform="rotate(-10 42 123)">
+    <rect x="18" y="100" width="59" height="49" rx="6" fill="#8b4d33" stroke="#321a28" stroke-width="3.5"/>
+    <rect x="22" y="104" width="51" height="40" rx="3" fill="#ffeabe"/>
+    <rect x="34" y="96" width="26" height="12" rx="5" fill="url(#foil)" stroke="#513047" stroke-width="2"/>
+    <text class="tally" x="50" y="135" fill="#7a3026" font-size="20" font-weight="900" text-anchor="middle">风控</text>
+    <g transform="translate(-10 1)">
+      <path d="M11 126C5 107 31 108 35 119Q42 122 35 129Q31 137 24 135Q14 136 11 126Z" fill="url(#fur)" stroke="#392137" stroke-width="3"/>
+      <path d="M21 120l10-1M26 125l7 1" stroke="#cb92aa" stroke-width="2"/>
+    </g>
+  </g>
+  <g class="glass-hand">
+    <path d="M121 119L143 88" stroke="#291523" stroke-width="15"/>
+    <path d="M121 119L143 88" stroke="url(#foil)" stroke-width="8"/>
+    <circle cx="155" cy="74" r="23" fill="url(#lens)" stroke="#351b2e" stroke-width="10"/>
+    <circle cx="155" cy="74" r="23" stroke="url(#foil)" stroke-width="5.2"/>
+    <path d="M142 72Q142 66 150 61" stroke="#fff" stroke-width="4"/>
+    <path d="M108 123Q102 111 114 107Q127 94 137 106Q147 119 127 130Q113 133 108 123Z" fill="url(#fur)" stroke="#331a2e" stroke-width="3"/>
+    <path d="M126 106q6 0 7 5M120 110q6 3 6 7" stroke="#cf96a8" stroke-width="2.7"/>
+  </g>
+</svg>

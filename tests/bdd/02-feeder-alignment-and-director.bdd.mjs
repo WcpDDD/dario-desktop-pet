@@ -208,6 +208,26 @@ export function register({ feature, scenario }) {
         assert.equal(codexOverrideResolved.preset, 'button-dragon');
       });
     });
+
+    scenario('子代理点名 (rollCall) 模块独立解耦且支持资源完整校验', async ({ given, when, then }) => {
+      const files = ['rollCall.js', 'rollCall.css', 'inspector.svg', 'resetKey.js'];
+      await given('已脱离养成体系独立封装的 rollCall 源码与素材', () => {
+        for (const f of files) {
+          const p = path.join(REPO_ROOT, 'src', f);
+          assert.ok(fs.existsSync(p), `缺少子代理点名文件：${p}`);
+        }
+      });
+      let rollCallSrc = '';
+      await when('检查 rollCall.js 模块依赖边界', () => {
+        rollCallSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'rollCall.js'), 'utf8');
+      });
+      await then('rollCall.js 不依赖 growth.js 或 claudeQuips.js，且导出 helpers 与 rollCallCast', () => {
+        assert.equal(rollCallSrc.includes('./growth.js'), false);
+        assert.equal(rollCallSrc.includes('./claudeQuips.js'), false);
+        assert.ok(rollCallSrc.includes('export function helpers'));
+        assert.ok(rollCallSrc.includes('export function rollCallCast'));
+      });
+    });
   });
 
   feature('多访客统一排队调度器 (FeedQueueDirector)', () => {

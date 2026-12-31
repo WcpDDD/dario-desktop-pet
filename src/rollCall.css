@@ -1,0 +1,181 @@
+/* 整场戏只借用模型坐标，鼠标和命中区域依然留给桌宠、任务球和完成胶囊。 */
+#roll-call {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color: #391e2b;
+  font-weight: 750;
+}
+#roll-call [hidden] { display: none; }
+#roll-call .officer, #roll-call .answer, #roll-call .notice,
+#roll-call .appeal, #roll-call .question {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: max-content;
+  transform-origin: 0 0;
+}
+#roll-call .officer { width: 154px; }
+#roll-call svg { display: block; overflow: visible; width: 100%; filter: drop-shadow(1px 4px 4px #23132b61); }
+#roll-call .glass-hand { transform-origin: 119px 117px; transition: transform .26s ease, opacity .17s; }
+#roll-call .brows { transform-origin: 81px 69px; transition: transform .25s; }
+#roll-call .pupil { transition: transform .16s; }
+#roll-call[data-beat="asking"] .glass-hand { transform: rotate(-24deg) translate(4px, -6px); }
+#roll-call[data-beat="reply"] .glass-hand { animation: inspect .65s ease-in-out alternate infinite; }
+#roll-call[data-beat="reply"] .brows,
+#roll-call[data-beat="caught"] .brows { transform: translateY(-14px) scale(.9); }
+#roll-call[data-beat="hand"] .glass-hand,
+#roll-call[data-beat="sealed"] .glass-hand { transform: rotate(84deg) scale(.6); opacity: 0; }
+#roll-call[data-beat="caught"] .cap { animation: hat-pop .48s ease-out; }
+#roll-call[data-beat="caught"] .officer::after {
+  content: '!';
+  position: absolute;
+  bottom: 89%;
+  left: 83%;
+  color: #ffd46e;
+  font: 1000 38px/1 system-ui;
+  -webkit-text-stroke: 1.5px #702719;
+  text-shadow: 1px 2px 1px #4a233a77;
+  transform: rotate(11deg);
+}
+@keyframes inspect {
+  from { transform: translateY(-5px) rotate(-19deg); }
+  to { transform: translateX(6px) rotate(22deg); }
+}
+@keyframes hat-pop {
+  45% { transform: translate(-1px,-14px) rotate(-7deg); }
+}
+#roll-call .question, #roll-call .aside {
+  box-sizing: border-box;
+  white-space: pre-line;
+  border: 2px solid #643345;
+  border-radius: 16px;
+  padding: 7px 12px;
+  background: linear-gradient(#fffdef, #ffe4b7);
+  box-shadow: 0 3px 0 #562b3e, 0 7px 10px #230b3450;
+  font-size: 14px;
+  line-height: 1.36;
+  text-align: center;
+}
+#roll-call .question::after, #roll-call .aside::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 7px);
+  bottom: -8px;
+  width: 12px;
+  height: 12px;
+  border: solid #643345;
+  border-width: 0 2px 2px 0;
+  background: #ffe5b9;
+  transform: rotate(45deg);
+}
+#roll-call .answer { z-index: 2; text-align: center; }
+#roll-call .answer b {
+  display: block;
+  position: relative;
+  padding: 2px 4px 3px 7px;
+  background: #fff7df;
+  color: #962f18;
+  border: 2px solid #732e26;
+  border-radius: 13px 13px 12px 5px;
+  font-size: 17px;
+  font-weight: 900;
+  box-shadow: 0 3px #56283b, 1px 4px 5px #4925344a;
+}
+#roll-call .kid {
+  display: block;
+  height: 23px;
+  width: 26px;
+  margin: 5px auto 0;
+  position: relative;
+  border-radius: 48% 48% 38% 38% / 58% 58% 39% 39%;
+  background: radial-gradient(ellipse at 35% 14%, #ffc982, #ff7c3a 55%, #c24727 85%);
+  border: 1.7px solid #92341b;
+  box-shadow: 0 0 0 1.5px #fff0cc, 1px 3px 6px #73301c97;
+}
+#roll-call .kid::before {
+  content: '';
+  position: absolute;
+  background: #391d30;
+  top: 8px;
+  left: 6px;
+  width: 4px;
+  height: 7px;
+  border-radius: 5px;
+  box-shadow: 10px 0 #391d30, 5px 5px 0 -1px #753028;
+}
+#roll-call .kid::after {
+  content: '';
+  position: absolute;
+  height: 13px;
+  width: 7px;
+  left: 24px;
+  top: 0;
+  border-radius: 6px;
+  border: 1.5px solid #8b3322;
+  background: linear-gradient(90deg, #fc8c39, #ffc681);
+  transform: rotate(20deg);
+  transform-origin: bottom;
+  animation: raise-hand .18s infinite alternate;
+}
+@keyframes raise-hand { to { transform: rotate(45deg); } }
+#roll-call .appeal { text-align: center; }
+#roll-call .appeal .aside { font-size: 13px; position: relative; margin-bottom: 11px; white-space: pre; }
+#roll-call .notice { z-index: 3; }
+#roll-call .paper {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  width: 144px;
+  height: 34px;
+  color: #a42c22;
+  font-family: "Songti SC", STSong, serif;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  padding-left: 2px;
+  background: linear-gradient(88deg, #f7d19d, #ffefd1 23%, #ffe7be 49%, #fcd29d 50%, #fff0d1 56%, #ffdfaf);
+  border: 1px solid #da9d61;
+  outline: 1.5px solid #b43a26;
+  outline-offset: -4px;
+  border-radius: 2px;
+  box-shadow: 1px 4px 3px #621d1866;
+}
+#roll-call .paper b {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 39px;
+  background: radial-gradient(circle at 33% 22%, #ed5840, #ab211e);
+  border-radius: 50%;
+  border: 2px solid #fee9bb;
+  outline: 2px solid #b32117;
+  box-shadow: 2px 3px 4px #831b1870;
+  color: #fff4cd;
+  font-size: 26px;
+  transform: rotate(9deg);
+}
+#roll-call[data-beat="hand"] .notice::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  bottom: 2px;
+  width: 23px;
+  height: 19px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 36% 20%, #b27794, #60375d 45%, #2c162b);
+  border: 2px solid #391e39;
+}
+#roll-call[data-beat="sealed"] .paper { animation: stamp .32s ease-out; }
+@keyframes stamp {
+  from { transform: scale(1.35); }
+  40% { transform: scale(.87); }
+  70% { transform: scale(1.06); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #roll-call * { animation: none !important; transition: none !important; }
+}

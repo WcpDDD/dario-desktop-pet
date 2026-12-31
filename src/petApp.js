@@ -6,6 +6,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { DarioLandmarks } from './petLandmarks.js';
 import { DarioPetRenderer } from './petRenderer.js';
 import { createDragonFeed } from './dragonFeed.js';
+import { createRollCall } from './rollCall.js';
 import { TaikoAudioEngine, TaikoHitController } from './taikoHit.js';
 import { TaikoGameController } from './taikoGame.js';
 import { findAgentProfile, pickAgentQuip } from './feederAlign.js';
@@ -525,7 +526,7 @@ function positionQuipBubble() {
 
   // 默认底边锚定在达里奥头顶上方 12px，多行文本自动向上生长，永不压脸
   let cx = landmarks.head.x;
-  let bottomY = landmarks.bounds.y - 12 - hatLift;
+  let bottomY = landmarks.bounds.y - (typeof rollCall !== 'undefined' && rollCall?.resetting ? 63 : 12) - hatLift;
 
   const maidHead = dshActive ? renderer.getVisitorHeadAvoidRect() : null;
   if (maidHead) {
@@ -660,6 +661,13 @@ const buttonDragon = createDragonFeed({
   onLand: () => Boolean(renderer.blowout?.active),
 });
 renderer.attachButtonDragon(buttonDragon);
+
+const rollCall = createRollCall({
+  renderer,
+  landmarks,
+  say: (text, style, dur) => sayCustomQuip(text, style, dur),
+  hush: () => hushQuip(),
+});
 
 // 达里奥太鼓达人摸鱼模式（共享 landmarks + 独立 AudioContext 硬件时钟）
 const taikoAudio = new TaikoAudioEngine();
@@ -837,7 +845,9 @@ function applyModelTransform() {
 
 function handleEnvelope(env) {
   if (!env || !env.snapshot) return;
+  const prevRunning = queues.running || [];
   queues = env.snapshot;
+  rollCall.update(prevRunning, queues.running, quipsEnabled && !taikoGame.active && !renderer.blowout.active);
   if (env.kind === 'started' && env.task) {
     const startRes = renderer.onTaskStart(env.task, landmarks);
     const entryPort = typeof startRes === 'string' ? startRes : startRes.entryPort;
@@ -940,6 +950,7 @@ function tick() {
   }
 
   renderer.applyModelReactions(coreModel, dtSec, queues, landmarks);
+  rollCall.react(coreModel);
   if (taikoGame.active) {
     taikoHit.applyModelReactions(coreModel, dtSec);
   }
@@ -978,6 +989,7 @@ function tick() {
 
   if (taikoGame.active) {
     if (buttonDragon.active) buttonDragon.stop();
+    if (rollCall.busy) rollCall.stop();
     taikoHit.postCoreUpdate(dtSec);
     renderer.container.visible = false;
     taikoGame.updateAndRender(dtSec);
@@ -995,10 +1007,11 @@ function tick() {
       time: elapsedSec,
     });
     renderer.render(dtSec, queues, landmarks);
+    rollCall.frame(queues.running);
   }
 
-  // 动不动自动蹦出一句符合当前状态的骚话（太鼓游玩或炸肛演出期间不打断！）
-  if (!taikoGame.active && !renderer.blowout.active && quipsEnabled && elapsedSec >= nextIdleQuipAt) {
+  // 动不动自动蹦出一句符合当前状态的骚话（太鼓游玩、炸肛或子代理点名演出期间不打断！）
+  if (!taikoGame.active && !renderer.blowout.active && !rollCall.active && quipsEnabled && elapsedSec >= nextIdleQuipAt) {
     nextIdleQuipAt = elapsedSec + 18 + Math.random() * 18;
     if (queues.running.length >= (renderer.watermelonMax || 5)) {
       sayQuip('watermelonMax');
@@ -1041,6 +1054,7 @@ function tick() {
       const r = guideCard.getBoundingClientRect();
       rects.push({ x: r.left, y: r.top, w: r.width, h: r.height });
     }
+    rollCall.addHitRects(rects);
     invoke('update_hit_rects', { rects }).catch(() => {});
   }
 }
@@ -1176,6 +1190,12 @@ async function init() {
     await listen('pet-trigger-quip', (ev) => {
       const cat = typeof ev.payload === 'string' ? ev.payload : 'idle';
       sayQuip(cat, true);
+    });
+    await listen('pet-trigger-rollcall', (ev) => {
+      const mode = typeof ev.payload === 'string' ? ev.payload : 'rollcall';
+      if (taikoGame.active) return;
+      if (mode === 'reset') rollCall.previewReset();
+      else rollCall.preview(queues.running);
     });
     await listen('pet-cursor-gaze', (ev) => {
       const g = ev.payload;

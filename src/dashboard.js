@@ -103,6 +103,7 @@ async function refreshPlugins() {
         <div class="plugin-title">
           <span>${p.visual.emoji}</span>
           <span>${p.name}</span>
+          ${p.supportsSubagent ? '<span class="tag subagent" title="支持检测子代理（Sub-Agent）">🧩 子代理</span>' : ''}
           ${p.source === 'custom' ? '<span class="tag detected">自定义</span>' : ''}
         </div>
         <div>
@@ -488,6 +489,10 @@ document.getElementById('btn-run-tour')?.addEventListener('click', () => {
 document.getElementById('btn-show-guide')?.addEventListener('click', () => {
   invoke('show_pet_guide');
   showStatus('✓ 已在达里奥桌宠上方弹出 3 秒上手说明卡');
+});
+document.getElementById('btn-preview-rollcall')?.addEventListener('click', () => {
+  invoke('trigger_rollcall_preview', { mode: 'rollcall' });
+  showStatus('👮 已在桌宠触发「风控子代理点名」试播！');
 });
 
 // 批量 Hook 控制

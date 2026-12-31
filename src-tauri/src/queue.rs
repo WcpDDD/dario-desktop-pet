@@ -63,12 +63,36 @@ impl QueueManager {
         format!("{} 会话", resolve_effective_visual(&payload.agent).short)
     }
 
-    /// 子代理仅归属仍在运行的精确父会话；终态优先，晚到的 start 不能复活已结束的子代理
+    /// 子代理仅归属仍在运行的精确父会话；终态优先，晚到的 start 不能复活已结束的子代理。
+    /// 若因 WAL 延迟等竞态，该 child_id 曾被误建为顶层运行任务，则自动将其清理并归并到父任务名下（自愈去重）。
     pub fn handle_child(&mut self, payload: HookPayload) -> Option<TaskItem> {
         let sid = payload.session_id.filter(|s| !s.trim().is_empty())?;
         let id = payload
             .child_id
             .filter(|s| !s.trim().is_empty() && s.len() <= 256)?;
+        if id == sid {
+            return None;
+        }
+        // 先确认目标父任务确实仍在运行（不要误删独立任务）
+        if !self
+            .running
+            .iter()
+            .any(|t| t.agent == payload.agent && t.session_id == sid)
+        {
+            return None;
+        }
+        // 竞态自愈：若该子代理此前被误建为顶层主任务，移出顶层并借用其标题作为角色兜底
+        let mut stray_title: Option<String> = None;
+        if let Some(stray_idx) = self
+            .running
+            .iter()
+            .position(|t| t.agent == payload.agent && t.session_id == id)
+        {
+            let stray = self.running.remove(stray_idx);
+            if !stray.title.trim().is_empty() {
+                stray_title = Some(stray.title);
+            }
+        }
         let parent = self
             .running
             .iter_mut()
@@ -91,6 +115,7 @@ impl QueueManager {
                 .as_deref()
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
+                .or(stray_title.as_deref())
                 .unwrap_or("助手")
                 .chars()
                 .take(28)
@@ -505,5 +530,24 @@ mod tests {
         let reaped = q.reap_dead_pids();
         assert_eq!(reaped.len(), 1);
         assert_eq!(q.running.len(), 0);
+    }
+
+    #[test]
+    fn child_self_heals_stray_top_level_task() {
+        let mut q = QueueManager::new();
+        q.handle_start(sample_payload("antigravity", HookEventKind::Start, "parent-1", "主会话"));
+        // 模拟 WAL 延迟导致子代理第一次 PreInvocation 误建为顶层任务
+        q.handle_start(sample_payload("antigravity", HookEventKind::Start, "sub-9", "Research Helper"));
+        assert_eq!(q.running.len(), 2);
+
+        // 随后 Stop 或下一次 PreInvocation 查到 parent_conversation_id，上报 childend
+        let mut child_ev = sample_payload("antigravity", HookEventKind::ChildEnd, "parent-1", "");
+        child_ev.child_id = Some("sub-9".into());
+        let parent = q.handle_child(child_ev).expect("应自动归并到父任务");
+        assert_eq!(q.running.len(), 1, "误建的顶层子代理应被自动清理");
+        assert_eq!(parent.children.len(), 1);
+        assert_eq!(parent.children[0].id, "sub-9");
+        assert_eq!(parent.children[0].role, "Research Helper");
+        assert!(parent.children[0].done);
     }
 }

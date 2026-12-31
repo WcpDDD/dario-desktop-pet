@@ -257,6 +257,43 @@ fn main() {
         }
     }
 
+    // 3. Gemini CLI：BeforeTool / AfterTool 子代理工具拦截（BeforeTool 必须回 {"decision":"allow"} 绝不阻塞）
+    if agent == "gemini-cli" && matches!(event.as_str(), "childstart" | "childend") {
+        let parent = session_id
+            .clone()
+            .or_else(|| first_str(&parsed, &["session_id", "sessionId"]));
+        let tool_name = first_str(&parsed, &["tool_name", "toolName", "agent_name", "agentName"])
+            .or_else(|| {
+                parsed
+                    .get("tool")
+                    .and_then(|t| first_str(t, &["name"]))
+            });
+        let parsed_child = child_id
+            .clone()
+            .or_else(|| first_str(&parsed, &["tool_call_id", "toolCallId", "call_id", "callId"]))
+            .or_else(|| tool_name.clone());
+        if let (Some(cid), Some(parent)) = (parsed_child, parent) {
+            let role = title
+                .clone()
+                .or(tool_name)
+                .map(|s| clean_title(&s));
+            let payload = json!({
+                "agent": "gemini-cli",
+                "event": event,
+                "sessionId": parent,
+                "childId": cid,
+                "title": role,
+            });
+            let _ = post_event(port, &payload.to_string());
+        }
+        if event == "childstart" {
+            println!(r#"{{"decision":"allow"}}"#);
+        } else if json_ack {
+            println!("{{}}");
+        }
+        return;
+    }
+
     // 从各主流 Agent 的真实 JSON 字段提取 session_id / cwd / title（同时兼容 camelCase 与 snake_case）
     if session_id.is_none() {
         session_id = first_str(
@@ -316,7 +353,10 @@ fn main() {
         .map(|s| clean_title(&s));
     }
 
-    // Antigravity 专属增强：优先从本地 conversation_summaries.db（或 ConversationService）获取精准的侧边栏会话标题（用于 ⌘K 精准跳转！）
+    // Antigravity 专属增强：
+    // 1) 同库只读查询 conversation_summaries.db（SQLITE_OPEN_READ_ONLY + 120ms busy_timeout）
+    //    同时拿到精准侧边栏 title（⌘K 精准跳转）和 parent_conversation_id / agent_name（零 Hack 原生识别子代理！）
+    // 2) 解析 Stop.terminationReason（USER_CANCELED -> interrupt, ERROR -> failure）
     let mut exact_conv_title: Option<String> = None;
     if agent.eq_ignore_ascii_case("antigravity") {
         let cid_val = session_id
@@ -327,11 +367,60 @@ fn main() {
             if session_id.is_none() {
                 session_id = Some(real_cid.clone());
             }
-            if let Some(t) = lookup_antigravity_title_from_sqlite(&real_cid)
+            let meta = lookup_antigravity_meta_from_sqlite(&real_cid);
+            if let Some(parent_id) = meta
+                .as_ref()
+                .and_then(|m| m.parent_id.clone())
+                .filter(|p| !p.is_empty() && p != &real_cid)
+            {
+                let child_ev = if event == "end" {
+                    "childend"
+                } else {
+                    "childstart"
+                };
+                let role = meta
+                    .as_ref()
+                    .and_then(|m| m.agent_name.clone().or_else(|| m.title.clone()))
+                    .or_else(|| title.clone())
+                    .map(|s| clean_title(&s));
+                let payload = json!({
+                    "agent": "antigravity",
+                    "event": child_ev,
+                    "sessionId": parent_id,
+                    "childId": real_cid,
+                    "title": role,
+                });
+                let _ = post_event(port, &payload.to_string());
+                if json_ack {
+                    println!("{{}}");
+                }
+                return;
+            }
+            if let Some(t) = meta
+                .and_then(|m| m.title)
                 .or_else(|| fetch_antigravity_conversation_title(&real_cid))
             {
                 exact_conv_title = Some(t.clone());
                 title = Some(clean_title(&t));
+            }
+        }
+        if event == "end" {
+            let term = first_str(&parsed, &["terminationReason", "termination_reason"]);
+            let is_abnormal = matches!(term.as_deref(), Some("USER_CANCELED") | Some("ERROR"));
+            // 关键：当主会话发出 invoke_subagent / 后台任务后暂停等唤醒时，Antigravity 会发 Stop 且 fullyIdle=false。
+            // 此时任务并未真正完成——忽略这次中途 Stop，让主会话继续留在西瓜肚里承接所有子代理事件，直到全部完成后 fullyIdle=true 再吐出！
+            if !is_abnormal && parsed.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
+                if json_ack {
+                    println!("{{}}");
+                }
+                return;
+            }
+            if let Some(t) = term {
+                match t.as_str() {
+                    "USER_CANCELED" => event = "interrupt".into(),
+                    "ERROR" => event = "failure".into(),
+                    _ => {}
+                }
             }
         }
     }
@@ -670,8 +759,16 @@ fn detect_controlling_tty() -> Option<String> {
     None
 }
 
-#[cfg(windows)]
-fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String> {
+#[derive(Default)]
+struct AntigravitySqliteMeta {
+    title: Option<String>,
+    parent_id: Option<String>,
+    agent_name: Option<String>,
+}
+
+/// 跨平台统一使用内嵌 rusqlite 只读打开 `~/.gemini/antigravity/conversation_summaries.db`
+/// （SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX + 120ms busy_timeout，零写锁、零进程派生、Schema 漂移自动降级）
+fn lookup_antigravity_meta_from_sqlite(conversation_id: &str) -> Option<AntigravitySqliteMeta> {
     let cid = conversation_id.trim();
     if cid.is_empty()
         || !cid
@@ -680,11 +777,22 @@ fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String>
     {
         return None;
     }
-    let home = dirs::home_dir()?;
-    let db_path = home
-        .join(".gemini")
-        .join("antigravity")
-        .join("conversation_summaries.db");
+    let db_path = env::var("DARIO_AGY_DB_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let home = env::var("DARIO_HOME_OVERRIDE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(dirs::home_dir)?;
+            Some(
+                home.join(".gemini")
+                    .join("antigravity")
+                    .join("conversation_summaries.db"),
+            )
+        })?;
     if !db_path.is_file() {
         return None;
     }
@@ -693,54 +801,54 @@ fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String>
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
-    let mut stmt = conn
-        .prepare("SELECT title FROM conversation_summaries WHERE conversation_id = ?1 LIMIT 1")
-        .ok()?;
-    let title: String = stmt.query_row([cid], |row| row.get(0)).ok()?;
-    let trimmed = title.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
+    let _ = conn.busy_timeout(Duration::from_millis(120));
 
-#[cfg(not(windows))]
-fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String> {
-    let cid = conversation_id.trim();
-    if cid.is_empty()
-        || !cid
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    let mut meta = AntigravitySqliteMeta::default();
+
+    // 1. 主查询：单条 SELECT 同步拿 title + parent_conversation_id + agent_name（容错老/新 Schema 缺列）
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT title, parent_conversation_id, agent_name FROM conversation_summaries WHERE conversation_id = ?1 LIMIT 1",
+    ) {
+        if let Ok((t, p, a)) = stmt.query_row([cid], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0).unwrap_or(None),
+                row.get::<_, Option<String>>(1).unwrap_or(None),
+                row.get::<_, Option<String>>(2).unwrap_or(None),
+            ))
+        }) {
+            meta.title = t.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            meta.parent_id = p.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            meta.agent_name = a.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+    } else if let Ok(mut stmt) = conn
+        .prepare("SELECT title FROM conversation_summaries WHERE conversation_id = ?1 LIMIT 1")
     {
-        return None;
+        if let Ok(t) = stmt.query_row([cid], |row| row.get::<_, String>(0)) {
+            let trimmed = t.trim().to_string();
+            if !trimmed.is_empty() {
+                meta.title = Some(trimmed);
+            }
+        }
     }
-    let home = env::var("HOME").ok()?;
-    let db_path = format!("{}/.gemini/antigravity/conversation_summaries.db", home);
-    if !std::path::Path::new(&db_path).exists() {
-        return None;
+
+    // 2. 兜底查询专门的 conversation_parents 索引表（WITHOUT ROWID，微秒级）
+    if meta.parent_id.is_none() {
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT parent_id FROM conversation_parents WHERE conversation_id = ?1 LIMIT 1")
+        {
+            if let Ok(p) = stmt.query_row([cid], |row| row.get::<_, String>(0)) {
+                let trimmed = p.trim().to_string();
+                if !trimmed.is_empty() {
+                    meta.parent_id = Some(trimmed);
+                }
+            }
+        }
     }
-    let sql = format!(
-        "SELECT title FROM conversation_summaries WHERE conversation_id = '{}' LIMIT 1;",
-        cid
-    );
-    let out = std::process::Command::new("/usr/bin/sqlite3")
-        .args(["-readonly", &db_path, &sql])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let title = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if title.is_empty() {
+
+    if meta.title.is_none() && meta.parent_id.is_none() && meta.agent_name.is_none() {
         None
     } else {
-        Some(title)
+        Some(meta)
     }
 }
 

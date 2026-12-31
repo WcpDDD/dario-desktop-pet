@@ -408,6 +408,8 @@ pub struct AgentPluginStatus {
     pub has_custom_feeder: bool,
     #[serde(default)]
     pub override_source: String,
+    #[serde(default)]
+    pub supports_subagent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

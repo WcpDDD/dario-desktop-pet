@@ -11,8 +11,9 @@
 
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import fs, { existsSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,7 +23,7 @@ const exeName = process.platform === 'win32' ? 'dario-hook.exe' : 'dario-hook';
 const hookBinCandidates = [
   path.join(root, 'src-tauri/target/release', exeName),
   path.join(root, 'src-tauri/target/debug', exeName),
-];
+].filter(existsSync).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
 const hookBin = hookBinCandidates.find((p) => existsSync(p));
 assert.ok(hookBin, `未找到已编译的 ${exeName} 二进制，请先执行 cargo build --bins`);
 
@@ -529,6 +530,112 @@ console.log(`✓ PASS: 桌宠未启动时静默降级 (${elapsed}ms, exit 0, val
   assert.equal(received[before].childId, 'wb-sub-1');
   assert.equal(received[before + 1].event, 'childend');
   console.log('✓ PASS: WorkBuddy SubagentStart/Stop + 子代理 Stop 保护');
+}
+
+// 5) Gemini CLI BeforeTool (必须输出 {"decision":"allow"}) / AfterTool 子代理工具拦截
+{
+  const before = received.length;
+  const rStart = await runHook(['--agent', 'gemini-cli', '--event', 'childstart', '--json-ack'], {
+    stdin: JSON.stringify({
+      session_id: 'gm-parent-5',
+      tool_call_id: 'call-inv-1',
+      tool_name: 'codebase_investigator',
+    }),
+  });
+  assert.deepEqual(
+    JSON.parse(rStart.stdout.trim()),
+    { decision: 'allow' },
+    'Gemini CLI BeforeTool 必须输出 {"decision":"allow"}'
+  );
+  const rEnd = await runHook(['--agent', 'gemini-cli', '--event', 'childend', '--json-ack'], {
+    stdin: JSON.stringify({
+      session_id: 'gm-parent-5',
+      tool_call_id: 'call-inv-1',
+      tool_name: 'codebase_investigator',
+    }),
+  });
+  assert.deepEqual(JSON.parse(rEnd.stdout.trim()), {});
+  assert.equal(received.length, before + 2);
+  assert.equal(received[before].event, 'childstart');
+  assert.equal(received[before].sessionId, 'gm-parent-5');
+  assert.equal(received[before].childId, 'call-inv-1');
+  assert.equal(received[before + 1].event, 'childend');
+  console.log('✓ PASS: Gemini CLI BeforeTool/AfterTool 子代理工具拦截 + decision:allow');
+}
+
+// 6) OpenCode parentID 路由 childstart / childend
+{
+  const before = received.length;
+  await runHook([
+    '--agent', 'opencode', '--event', 'childstart',
+    '--session', 'oc-parent-6', '--child-id', 'oc-child-1', '--title', 'explore-worker',
+  ]);
+  await runHook([
+    '--agent', 'opencode', '--event', 'childend',
+    '--session', 'oc-parent-6', '--child-id', 'oc-child-1',
+  ]);
+  assert.equal(received.length, before + 2);
+  assert.equal(received[before].event, 'childstart');
+  assert.equal(received[before].sessionId, 'oc-parent-6');
+  assert.equal(received[before].childId, 'oc-child-1');
+  assert.equal(received[before + 1].event, 'childend');
+  console.log('✓ PASS: OpenCode parentID 子代理 childstart/childend 上报');
+}
+
+// 7) Antigravity 同库只读 SQLite 识别子代理 (parent_conversation_id & conversation_parents) + Stop terminationReason
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dario-agy-db-'));
+  const dbFile = path.join(tmpDir, 'conversation_summaries.db');
+  const py = spawnSync('python3', [
+    '-c',
+    `import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, agent_name TEXT)")
+c.execute("CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID")
+c.execute("INSERT INTO conversation_summaries VALUES ('agy-parent-7', '主任务标题', '', '')")
+c.execute("INSERT INTO conversation_summaries VALUES ('agy-sub-1', '调研子代理', 'agy-parent-7', 'Researcher')")
+c.execute("INSERT INTO conversation_parents VALUES ('agy-sub-2', 'agy-parent-7')")
+c.commit(); c.close()`,
+    dbFile,
+  ]);
+  if (py.status === 0) {
+    const before = received.length;
+    await runHook(['--agent', 'antigravity', '--event', 'start', '--json-ack'], {
+      stdin: JSON.stringify({ conversationId: 'agy-sub-1', lastUserInput: 'search docs' }),
+      env: { DARIO_AGY_DB_PATH: dbFile },
+    });
+    await runHook(['--agent', 'antigravity', '--event', 'end', '--json-ack'], {
+      stdin: JSON.stringify({ conversationId: 'agy-sub-1', terminationReason: 'NO_TOOL_CALL' }),
+      env: { DARIO_AGY_DB_PATH: dbFile },
+    });
+    await runHook(['--agent', 'antigravity', '--event', 'start', '--json-ack'], {
+      stdin: JSON.stringify({ conversationId: 'agy-sub-2' }),
+      env: { DARIO_AGY_DB_PATH: dbFile },
+    });
+    // 主会话等待子代理时触发的 Stop (fullyIdle=false) 必须被忽略，绝不提前结束主任务！
+    const rWait = await runHook(['--agent', 'antigravity', '--event', 'end', '--json-ack'], {
+      stdin: JSON.stringify({ conversationId: 'agy-parent-7', terminationReason: 'NO_TOOL_CALL', fullyIdle: false }),
+      env: { DARIO_AGY_DB_PATH: dbFile },
+    });
+    assert.deepEqual(JSON.parse(rWait.stdout.trim()), {});
+    await runHook(['--agent', 'antigravity', '--event', 'end', '--json-ack'], {
+      stdin: JSON.stringify({ conversationId: 'agy-parent-7', terminationReason: 'USER_CANCELED', fullyIdle: false }),
+      env: { DARIO_AGY_DB_PATH: dbFile },
+    });
+    assert.equal(received.length, before + 4);
+    assert.equal(received[before].event, 'childstart');
+    assert.equal(received[before].sessionId, 'agy-parent-7');
+    assert.equal(received[before].childId, 'agy-sub-1');
+    assert.equal(received[before].title, 'Researcher');
+    assert.equal(received[before + 1].event, 'childend');
+    assert.equal(received[before + 2].event, 'childstart');
+    assert.equal(received[before + 2].sessionId, 'agy-parent-7');
+    assert.equal(received[before + 2].childId, 'agy-sub-2');
+    assert.equal(received[before + 3].event, 'interrupt');
+    assert.equal(received[before + 3].sessionId, 'agy-parent-7');
+    console.log('✓ PASS: Antigravity 同库只读 SQLite 识别子代理 (summaries + parents) + USER_CANCELED 中断');
+  }
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
 server.close();
