@@ -13,7 +13,7 @@ const UV_LANDMARKS = {
   logo: { u: 0.2583, v: 0.3739, ru: 0.0635, rv: 0.1187 },
   belly: { u: 0.2295, v: 0.1363, ru: 0.1077, rv: 0.1523 },
   mouth: { u: 0.7912, v: 0.2877, ru: 0.052, rv: 0.082 },
-  glasses: { u: 0.790, v: 0.105, ru: 0.045, rv: 0.095 },
+  glasses: { u: 0.788, v: 0.115, ru: 0.022, rv: 0.105 },
 };
 
 export class DarioLandmarks {
@@ -37,6 +37,15 @@ export class DarioLandmarks {
     this.belly = { x: 0, y: 0, rx: 95, ry: 55 };
     this.mouth = { x: 0, y: 0, radius: 26 };
     this.head = { x: 0, y: 0, radius: 70 };
+    this.glasses = {
+      x: 0,
+      y: 0,
+      width: 110,
+      height: 36,
+      angle: 0,
+      leftLens: { x: 0, y: 0, rx: 22, ry: 16 },
+      rightLens: { x: 0, y: 0, rx: 22, ry: 16 },
+    };
     this.bounds = { x: 0, y: 0, width: 400, height: 400, cx: 200, cy: 200 };
   }
 
@@ -131,7 +140,7 @@ export class DarioLandmarks {
       for (let i = 0; i < vCount; i++) this.mouthVertexIndices.push(i);
     }
 
-    const glassesMatch = this._matchRegionOnDrawables(UV_LANDMARKS.glasses, 1.35);
+    const glassesMatch = this._matchRegionOnDrawables(UV_LANDMARKS.glasses, 1.05);
     this.glassesDrawableIdx = glassesMatch.idx;
     this.glassesVertexIndices = [];
     if (this.glassesDrawableIdx >= 0) {
@@ -323,25 +332,93 @@ export class DarioLandmarks {
       this.mouth.radius = this.bounds.width * 0.06;
     }
 
-    // 4. 更新眼镜/额头屏幕坐标
+    // 4. 更新眼镜/额头屏幕坐标（含精确左右镜片中心与倾角）
     if (this.glassesDrawableIdx >= 0 && this.glassesVertexIndices.length > 0) {
       const gVerts = this.rawModel.drawables.vertexPositions[this.glassesDrawableIdx];
       let gsx = 0;
       let gsy = 0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      const pts = [];
       for (const vi of this.glassesVertexIndices) {
-        gsx += gVerts[vi * 2];
-        gsy += gVerts[vi * 2 + 1];
+        const scPt = this._toScreen(gVerts[vi * 2], gVerts[vi * 2 + 1]);
+        pts.push(scPt);
+        gsx += scPt.x;
+        gsy += scPt.y;
+        if (scPt.x < minX) minX = scPt.x;
+        if (scPt.x > maxX) maxX = scPt.x;
+        if (scPt.y < minY) minY = scPt.y;
+        if (scPt.y > maxY) maxY = scPt.y;
       }
       const gcx = gsx / this.glassesVertexIndices.length;
       const gcy = gsy / this.glassesVertexIndices.length;
-      const sc = this._toScreen(gcx, gcy);
-      this.head.x = sc.x;
-      this.head.y = sc.y - this.bounds.height * 0.03;
+      const gw = Math.max(24, maxX - minX);
+      const gh = Math.max(12, maxY - minY);
+
+      let lSumX = 0, lSumY = 0, lCnt = 0;
+      let rSumX = 0, rSumY = 0, rCnt = 0;
+      for (const pt of pts) {
+        if (pt.x < gcx) {
+          lSumX += pt.x;
+          lSumY += pt.y;
+          lCnt++;
+        } else {
+          rSumX += pt.x;
+          rSumY += pt.y;
+          rCnt++;
+        }
+      }
+      const lx = lCnt > 0 ? lSumX / lCnt : gcx - gw * 0.26;
+      const ly = lCnt > 0 ? lSumY / lCnt : gcy;
+      const rx = rCnt > 0 ? rSumX / rCnt : gcx + gw * 0.26;
+      const ry = rCnt > 0 ? rSumY / rCnt : gcy;
+      const angle = Math.atan2(ry - ly, Math.max(8, rx - lx));
+      const lensSpan = Math.hypot(rx - lx, ry - ly);
+
+      this.glasses.x = (lx + rx) * 0.5;
+      this.glasses.y = (ly + ry) * 0.5;
+      this.glasses.width = gw;
+      this.glasses.height = gh;
+      this.glasses.angle = angle;
+      this.glasses.leftLens = {
+        x: lx - Math.cos(angle) * (lensSpan * 0.04),
+        y: ly - Math.sin(angle) * (lensSpan * 0.04) + gh * 0.03,
+        rx: Math.max(8, lensSpan * 0.42),
+        ry: Math.max(6, gh * 0.38),
+      };
+      this.glasses.rightLens = {
+        x: rx + Math.cos(angle) * (lensSpan * 0.04),
+        y: ry + Math.sin(angle) * (lensSpan * 0.04) + gh * 0.03,
+        rx: Math.max(8, lensSpan * 0.42),
+        ry: Math.max(6, gh * 0.38),
+      };
+
+      this.head.x = gcx;
+      this.head.y = gcy - this.bounds.height * 0.03;
       this.head.radius = Math.max(36, this.bounds.width * 0.14);
     } else {
       this.head.x = this.mouth.x;
       this.head.y = this.mouth.y - this.bounds.height * 0.08;
       this.head.radius = this.bounds.width * 0.14;
+      this.glasses.x = this.head.x;
+      this.glasses.y = this.head.y + this.bounds.height * 0.025;
+      this.glasses.width = this.bounds.width * 0.24;
+      this.glasses.height = this.bounds.height * 0.08;
+      this.glasses.angle = 0;
+      this.glasses.leftLens = {
+        x: this.glasses.x - this.glasses.width * 0.24,
+        y: this.glasses.y,
+        rx: this.glasses.width * 0.2,
+        ry: this.glasses.height * 0.38,
+      };
+      this.glasses.rightLens = {
+        x: this.glasses.x + this.glasses.width * 0.24,
+        y: this.glasses.y,
+        rx: this.glasses.width * 0.2,
+        ry: this.glasses.height * 0.38,
+      };
     }
   }
 }

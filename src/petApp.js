@@ -6,6 +6,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { DarioLandmarks } from './petLandmarks.js';
 import { DarioPetRenderer } from './petRenderer.js';
 import { createDragonFeed } from './dragonFeed.js';
+import { createRollCall } from './rollCall.js';
+import { sceneFor } from './taskScenes.js';
+import { claudeQuips } from './claudeQuips.js';
 import { TaikoAudioEngine, TaikoHitController } from './taikoHit.js';
 import { TaikoGameController } from './taikoGame.js';
 import { findAgentProfile, pickAgentQuip } from './feederAlign.js';
@@ -368,6 +371,51 @@ class MicroSfx {
     o.connect(g).connect(ctx.destination);
     o.start(t); o.stop(t + 0.2);
   }
+  playGrowthUpgrade(level = 1) {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const base = 380 + (Number(level) || 1) * 50;
+    [base, base * 1.25, base * 1.5, base * 2].forEach((freq, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = i === 3 ? 'triangle' : 'sine';
+      const st = t + i * 0.055;
+      o.frequency.setValueAtTime(freq, st);
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(0.07, st + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.24);
+      o.connect(g).connect(ctx.destination);
+      o.start(st); o.stop(st + 0.25);
+    });
+  }
+  playGrowthPanic() {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(520, t);
+    o.frequency.exponentialRampToValueAtTime(165, t + 0.40);
+    g.gain.setValueAtTime(0.06, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + 0.43);
+  }
+  playGrowthCoins() {
+    const ctx = this._ctx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    [1180, 1520, 1980].forEach((freq, idx) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      const st = t + 0.05 + idx * 0.05;
+      o.frequency.setValueAtTime(freq, st);
+      g.gain.setValueAtTime(0.05, st);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.22);
+      o.connect(g).connect(ctx.destination);
+      o.start(st); o.stop(st + 0.23);
+    });
+  }
   playDafeilongWhip() {
     const ctx = this._ctx();
     if (!ctx) return;
@@ -525,7 +573,7 @@ function positionQuipBubble() {
 
   // 默认底边锚定在达里奥头顶上方 12px，多行文本自动向上生长，永不压脸
   let cx = landmarks.head.x;
-  let bottomY = landmarks.bounds.y - 12 - hatLift;
+  let bottomY = landmarks.bounds.y - (typeof rollCall !== 'undefined' && rollCall?.resetting ? 63 : 12) - hatLift;
 
   const maidHead = dshActive ? renderer.getVisitorHeadAvoidRect() : null;
   if (maidHead) {
@@ -563,13 +611,29 @@ function positionQuipBubble() {
 
 function sayQuip(category, force = false) {
   if (!quipsEnabled && !force) return;
-  let list = QUIPS[category];
-  if (category === 'idle') {
-    const skinQuips = (renderer.skinManager.getActiveSkin()?.quips || []).map((t) => ({
-      text: t,
-      style: 'smug',
-    }));
-    list = [...(QUIPS.idle || []), ...skinQuips];
+  let list = QUIPS[category] || [];
+  if (category === 'idle' || category === 'running' || category === 'watermelonMax') {
+    const max = renderer.watermelonMax || 5;
+    const scene = sceneFor(queues, max);
+    const dynamicLines = claudeQuips(scene, queues.running || [], max);
+    // 封号 / 限额 / 降智追问 / 多子代理团队 / 深夜加班语境优先直接蹦专属场景骚话！
+    const isUrgentScene =
+      Boolean(scene.hold) ||
+      scene.key === 'limit' ||
+      scene.key === 'retry' ||
+      scene.key === 'team' ||
+      scene.key === 'overtime';
+    if (isUrgentScene && dynamicLines.length > 0) {
+      list = dynamicLines;
+    } else if (category === 'idle') {
+      const skinQuips = (renderer.skinManager.getActiveSkin()?.quips || []).map((t) => ({
+        text: t,
+        style: 'smug',
+      }));
+      list = [...(QUIPS.idle || []), ...skinQuips, ...dynamicLines];
+    } else if (dynamicLines.length > 0) {
+      list = [...dynamicLines, ...list];
+    }
   }
   if (!list || list.length === 0) return;
   let pick = list[Math.floor(Math.random() * list.length)];
@@ -639,6 +703,14 @@ const renderer = new DarioPetRenderer(
       else if (kind === 'logo_stuff') sfx.playLogoStuff();
       else if (kind === 'mouth_barf') sfx.playMouthBarf();
       else if (kind === 'bandaid_slap') sfx.playBandaidSlap();
+      else if (kind === 'growth_upgrade') sfx.playGrowthUpgrade(idx);
+      else if (kind === 'growth_panic') sfx.playGrowthPanic();
+      else if (kind === 'growth_coins') sfx.playGrowthCoins();
+    },
+    onBlowoutSurvived: () => {
+      if (isTauri) {
+        invoke('record_growth_blowout').catch(() => {});
+      }
     },
   }
 );
@@ -660,6 +732,13 @@ const buttonDragon = createDragonFeed({
   onLand: () => Boolean(renderer.blowout?.active),
 });
 renderer.attachButtonDragon(buttonDragon);
+
+const rollCall = createRollCall({
+  renderer,
+  landmarks,
+  say: (text, style, dur) => sayCustomQuip(text, style, dur),
+  hush: () => hushQuip(),
+});
 
 // 达里奥太鼓达人摸鱼模式（共享 landmarks + 独立 AudioContext 硬件时钟）
 const taikoAudio = new TaikoAudioEngine();
@@ -837,7 +916,9 @@ function applyModelTransform() {
 
 function handleEnvelope(env) {
   if (!env || !env.snapshot) return;
+  const prevRunning = queues.running || [];
   queues = env.snapshot;
+  rollCall.update(prevRunning, queues.running, quipsEnabled && !taikoGame.active && !renderer.blowout.active);
   if (env.kind === 'started' && env.task) {
     const startRes = renderer.onTaskStart(env.task, landmarks);
     const entryPort = typeof startRes === 'string' ? startRes : startRes.entryPort;
@@ -878,6 +959,13 @@ function handleEnvelope(env) {
       const abnormalQuip = quipsEnabled ? pickAgentQuip(profile, 'abnormal') : null;
       if (abnormalQuip) {
         sayCustomQuip(abnormalQuip, 'sweat', 4200);
+      } else if (quipsEnabled && (env.task.endReason === 'rate_limit' || env.task.endReason === 'account_hold')) {
+        const sc = sceneFor(queues, renderer.watermelonMax || 5);
+        const lines = claudeQuips(sc, queues.running || [], renderer.watermelonMax || 5);
+        if (lines.length > 0) {
+          const pick = lines[Math.floor(Math.random() * lines.length)];
+          sayCustomQuip(pick.text, pick.style || 'sweat', 4600);
+        }
       }
     }
     const completeQuip = !reasonText && quipsEnabled ? pickAgentQuip(profile, 'complete') : null;
@@ -940,6 +1028,7 @@ function tick() {
   }
 
   renderer.applyModelReactions(coreModel, dtSec, queues, landmarks);
+  rollCall.react(coreModel);
   if (taikoGame.active) {
     taikoHit.applyModelReactions(coreModel, dtSec);
   }
@@ -957,6 +1046,8 @@ function tick() {
 
   const swapBounce = renderer.skinManager.getSwapBounceScale();
   const sq = renderer.getVisitorSquash();
+  const gSx = renderer.growthVisuals?.scaleX ?? 1.0;
+  const gSy = renderer.growthVisuals?.scaleY ?? 1.0;
   const effectivePetScale = petScale * (1 - taikoLerp) + Math.min(petScale, 0.76) * taikoLerp;
   const tkSx = taikoGame.active ? taikoHit.scaleX : 1.0;
   const tkSy = taikoGame.active ? taikoHit.scaleY : 1.0;
@@ -967,8 +1058,8 @@ function tick() {
 
   l2dModel.rotation = taikoGame.active ? taikoHit.tiltAngle : 0;
   l2dModel.scale.set(
-    baseScale * effectivePetScale * swapBounce.sx * sq.sx * tkSx,
-    baseScale * effectivePetScale * swapBounce.sy * sq.sy * tkSy
+    baseScale * effectivePetScale * swapBounce.sx * sq.sx * tkSx * gSx,
+    baseScale * effectivePetScale * swapBounce.sy * sq.sy * tkSy * gSy
   );
   l2dModel.position.set(
     basePosX + renderer.shakeOffset.x + renderer.blowout.recoilOffset.x + tkOffX,
@@ -978,6 +1069,7 @@ function tick() {
 
   if (taikoGame.active) {
     if (buttonDragon.active) buttonDragon.stop();
+    if (rollCall.busy) rollCall.stop();
     taikoHit.postCoreUpdate(dtSec);
     renderer.container.visible = false;
     taikoGame.updateAndRender(dtSec);
@@ -995,10 +1087,11 @@ function tick() {
       time: elapsedSec,
     });
     renderer.render(dtSec, queues, landmarks);
+    rollCall.frame(queues.running);
   }
 
-  // 动不动自动蹦出一句符合当前状态的骚话（太鼓游玩或炸肛演出期间不打断！）
-  if (!taikoGame.active && !renderer.blowout.active && quipsEnabled && elapsedSec >= nextIdleQuipAt) {
+  // 动不动自动蹦出一句符合当前状态的骚话（太鼓游玩、炸肛或子代理点名演出期间不打断！）
+  if (!taikoGame.active && !renderer.blowout.active && !rollCall.active && quipsEnabled && elapsedSec >= nextIdleQuipAt) {
     nextIdleQuipAt = elapsedSec + 18 + Math.random() * 18;
     if (queues.running.length >= (renderer.watermelonMax || 5)) {
       sayQuip('watermelonMax');
@@ -1041,6 +1134,7 @@ function tick() {
       const r = guideCard.getBoundingClientRect();
       rects.push({ x: r.left, y: r.top, w: r.width, h: r.height });
     }
+    rollCall.addHitRects(rects);
     invoke('update_hit_rects', { rects }).catch(() => {});
   }
 }
@@ -1095,11 +1189,12 @@ async function init() {
   }
 
   if (isTauri) {
-    const [initState, initSettings, initSkins, initAgentProfiles] = await Promise.all([
+    const [initState, initSettings, initSkins, initAgentProfiles, initGrowth] = await Promise.all([
       invoke('get_state').catch(() => ({ running: [], completed: [] })),
       invoke('get_settings').catch(() => null),
       invoke('list_skins').catch(() => null),
       invoke('list_agent_profiles').catch(() => null),
+      invoke('get_growth_state').catch(() => null),
     ]);
     queues = initState;
     if (Array.isArray(initSkins) && initSkins.length > 0) {
@@ -1107,6 +1202,9 @@ async function init() {
     }
     if (Array.isArray(initAgentProfiles) && initAgentProfiles.length > 0) {
       renderer.setAgentProfiles(initAgentProfiles);
+    }
+    if (initGrowth) {
+      renderer.applyGrowthSnapshot(initGrowth, { silent: true });
     }
     if (initSettings) {
       currentSettings = initSettings;
@@ -1176,6 +1274,42 @@ async function init() {
     await listen('pet-trigger-quip', (ev) => {
       const cat = typeof ev.payload === 'string' ? ev.payload : 'idle';
       sayQuip(cat, true);
+    });
+    await listen('pet-trigger-rollcall', (ev) => {
+      const mode = typeof ev.payload === 'string' ? ev.payload : 'rollcall';
+      if (taikoGame.active) return;
+      if (mode === 'reset') rollCall.previewReset();
+      else rollCall.preview(queues.running);
+    });
+    await listen('pet-growth-changed', (ev) => {
+      if (ev.payload) {
+        renderer.applyGrowthSnapshot(ev.payload, { silent: false });
+      }
+    });
+    await listen('pet-trigger-growth-effect', (ev) => {
+      const eff = typeof ev.payload === 'string' ? ev.payload : 'upgrade';
+      if (taikoGame.active) return;
+      if (eff === 'panic') {
+        renderer.growthVisuals.triggerOpenSourcePanic();
+      } else if (eff === 'blowout') {
+        renderer.blowout.cooldown = 0;
+        const fakeTasks =
+          queues.running && queues.running.length >= 3
+            ? queues.running
+            : Array.from({ length: Math.max(renderer.blowout.threshold || 6, 6) }, (_, i) => ({
+                id: `growth_blowout_demo_${i}`,
+                agent: ['claude-code', 'codex', 'cursor', 'antigravity', 'dsh', 'opencode'][i % 6],
+                title: `炸肛压力测试 #${i + 1}`,
+                visual: {
+                  code: ['CC', 'CX', 'CU', 'AG', 'DS', 'OC'][i % 6],
+                  short: ['Claude', 'Codex', 'Cursor', 'AGY', 'DSH', 'OC'][i % 6],
+                  hex: ['#ea580c', '#10b981', '#3b82f6', '#8b5cf6', '#f59e0b', '#ec4899'][i % 6],
+                },
+              }));
+        renderer.triggerOverloadBlowout(fakeTasks, landmarks);
+      } else {
+        renderer.growthVisuals.triggerUpgradeShow(true);
+      }
     });
     await listen('pet-cursor-gaze', (ev) => {
       const g = ev.payload;

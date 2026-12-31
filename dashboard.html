@@ -24,6 +24,7 @@
 
       <nav class="dash-tabs">
         <button class="dtab active" data-tab="plugins">🔌 手动安装 Agent Hook</button>
+        <button class="dtab" data-tab="growth">🏆 成长档案 (<span id="tab-growth-lv">Lv.1</span>)</button>
         <button class="dtab" data-tab="skins">👗 皮肤插件 (<span id="tab-skin-count">2</span>)</button>
         <button class="dtab" data-tab="queues">📋 实时队列 (<span id="tab-q-counts">0 / 0</span>)</button>
         <button class="dtab" data-tab="settings">⚙ 阈值与桌宠设置</button>
@@ -57,6 +58,7 @@
           </div>
           <div class="row">
             <button class="btn btn-sm btn-green" id="btn-run-tour">🎬 互动试玩一次</button>
+            <button class="btn btn-sm" id="btn-preview-rollcall" title="在桌宠上试播风控子代理点名小剧场">👮 试播子代理点名</button>
             <button class="btn btn-sm" id="btn-show-guide">❓ 桌宠弹出说明卡</button>
           </div>
         </div>
@@ -128,6 +130,104 @@
             <h3>🧩 通用 CLI 手动接入（任意脚本 / 其他 Agent）</h3>
             <p class="muted">本机原生上报二进制：<code id="lbl-hook-bin">~/.dario-pet/bin/dario-hook</code></p>
             <pre class="code-snippet" id="cli-snippet"></pre>
+          </div>
+        </section>
+
+        <!-- Tab 1.5: 零膨胀双轨成长档案 & 算力体检单 -->
+        <section class="panel" id="panel-growth">
+          <div class="growth-layout">
+            <div class="card growth-main-card">
+              <div class="growth-hero-head">
+                <div>
+                  <span class="badge badge-growth-rank" id="g-rank-badge">Lv.1 · 试用黑户</span>
+                  <h3 id="g-rank-title" style="margin-top:6px;">娇嫩雏菊 · 试用黑户</h3>
+                  <p class="muted" id="g-rank-sub">永久段位永不掉级 · 离线返嫩秒复温 · 全皮肤解耦生效</p>
+                </div>
+                <div class="growth-temp-pill" id="g-temp-pill">58°C · ☕ 日常平稳态</div>
+              </div>
+
+              <div class="growth-xp-wrap">
+                <div class="growth-xp-head">
+                  <span id="g-xp-label">经验值 0 / 12 XP</span>
+                  <strong id="g-xp-pct">0%</strong>
+                </div>
+                <div class="growth-xp-track">
+                  <div class="growth-xp-fill" id="g-xp-fill" style="width:0%"></div>
+                </div>
+              </div>
+
+              <div class="growth-metrics">
+                <div class="gm-box"><span>累计完成</span><strong id="g-stat-total">0</strong></div>
+                <div class="gm-box"><span>今日任务</span><strong id="g-stat-today">0</strong></div>
+                <div class="gm-box"><span>活跃天数</span><strong id="g-stat-days">1</strong></div>
+                <div class="gm-box"><span>炸肛幸存</span><strong id="g-stat-blowouts">0</strong></div>
+                <div class="gm-box"><span>子代理点名</span><strong id="g-stat-subs">0</strong></div>
+                <div class="gm-box"><span>限额挨打</span><strong id="g-stat-limits">0</strong></div>
+              </div>
+
+              <div class="growth-divider"></div>
+              <div class="growth-section-lbl">外观预览覆盖（不污染真实进度 · 仅展示当前段位外观与炸肛效果）</div>
+              <div class="growth-preview-row" id="g-preview-tiers">
+                <button class="btn btn-sm" data-g-preview="0">真实段位</button>
+                <button class="btn btn-sm" data-g-preview="1">Lv.1</button>
+                <button class="btn btn-sm" data-g-preview="2">Lv.2</button>
+                <button class="btn btn-sm" data-g-preview="3">Lv.3</button>
+                <button class="btn btn-sm" data-g-preview="4">Lv.4</button>
+                <button class="btn btn-sm" data-g-preview="5">Lv.5</button>
+                <button class="btn btn-sm" data-g-preview="6">Lv.6</button>
+              </div>
+              <div class="growth-preview-row" id="g-preview-temps" style="margin-top:6px;">
+                <button class="btn btn-sm" data-g-temp="-1">真实温度</button>
+                <button class="btn btn-sm" data-g-temp="10">❄️ 返嫩 10°C</button>
+                <button class="btn btn-sm" data-g-temp="60">☕ 平稳 60°C</button>
+                <button class="btn btn-sm" data-g-temp="100">🔥 红温 100°C</button>
+              </div>
+
+              <div class="growth-actions-row">
+                <button class="btn btn-sm btn-accent" id="btn-g-blowout">💥 试播当前段位炸肛</button>
+                <button class="btn btn-sm" id="btn-g-upgrade">✨ 试播升级演出</button>
+                <button class="btn btn-sm" id="btn-g-panic">🐟 触发开源破防</button>
+                <button class="btn btn-sm" id="btn-g-sim-task">+ 模拟完成 1 单</button>
+                <button class="btn btn-sm" id="btn-g-sim-idle">❄️ 模拟离线 48h</button>
+                <button class="btn btn-sm btn-danger" id="btn-g-reset">↺ 重置成长进度</button>
+              </div>
+
+              <div class="growth-switches">
+                <label class="switch-row">
+                  <span>启用成长外观（工牌 / 金缮 / 墨镜 / 403 光环 / 创可贴升级）</span>
+                  <input type="checkbox" id="chk-g-enabled" checked />
+                </label>
+                <label class="switch-row">
+                  <span>显示肚皮 UV 硅谷工牌（Lv.4+，全皮肤通用解耦叠加）</span>
+                  <input type="checkbox" id="chk-g-lanyard" checked />
+                </label>
+                <label class="switch-row">
+                  <span>显示镜片镀膜 / 终端代码 / 暗金墨镜（Lv.2+）</span>
+                  <input type="checkbox" id="chk-g-glasses" checked />
+                </label>
+                <label class="switch-row">
+                  <span>显示头顶迷你 403 金光环（Lv.6，炸肛翻 502）</span>
+                  <input type="checkbox" id="chk-g-halo" checked />
+                </label>
+              </div>
+            </div>
+
+            <div class="card growth-receipt-card">
+              <div class="dash-receipt">
+                <div class="dr-head">DARIO PET · 算力工伤体检单</div>
+                <div class="dr-dash">================================</div>
+                <div class="dr-row"><span>永久段位 (Axis A)</span><strong id="dr-tier">Lv.1 · 试用黑户</strong></div>
+                <div class="dr-row"><span>当前预览</span><strong id="dr-eff">Lv.1 (真实)</strong></div>
+                <div class="dr-row"><span>当前温度 (Axis B)</span><strong id="dr-temp">58°C · 日常平稳态</strong></div>
+                <div class="dr-row"><span>炸肛后创可贴</span><strong id="dr-bandaid">肉色基础创可贴</strong></div>
+                <div class="dr-dash">--------------------------------</div>
+                <div class="dr-features" id="dr-features"></div>
+                <div class="dr-dash">--------------------------------</div>
+                <div class="dr-stamps-title">已解锁工伤印章</div>
+                <div class="dr-stamps" id="dr-stamps"></div>
+                <div class="dr-foot">「炸肛会喷出真实任务再倒吸贴贴 · 永久段位绝不掉级」</div>
+              </div>
+            </div>
           </div>
         </section>
 

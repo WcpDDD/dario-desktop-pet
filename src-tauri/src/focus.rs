@@ -582,6 +582,7 @@ fn focus_cursor_or_grok_build(task: &TaskItem, project_name: Option<&str>) -> Re
 
 #[cfg(not(target_os = "windows"))]
 /// 从 Antigravity 本地只读索引 `~/.gemini/antigravity/conversation_summaries.db` 读取侧边栏真实会话标题
+/// 使用内嵌 rusqlite 只读参数化查询 + 120ms busy_timeout，零进程派生且不阻塞写锁
 fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String> {
     let cid = conversation_id.trim();
     if cid.is_empty()
@@ -595,29 +596,24 @@ fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String>
         .join(".gemini")
         .join("antigravity")
         .join("conversation_summaries.db");
-    if !db_path.exists() {
+    if !db_path.is_file() {
         return None;
     }
-    let sql = format!(
-        "SELECT title FROM conversation_summaries WHERE conversation_id = '{}' LIMIT 1;",
-        cid
-    );
-    let mut cmd = Command::new("/usr/bin/sqlite3");
-    cmd.args(["-readonly", db_path.to_str()?, &sql]);
-    let out = run_cmd_timeout(cmd, Duration::from_millis(1500)).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let title = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if title.is_empty() {
+    let conn = rusqlite::Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(120));
+    let mut stmt = conn
+        .prepare("SELECT title FROM conversation_summaries WHERE conversation_id = ?1 LIMIT 1")
+        .ok()?;
+    let title: String = stmt.query_row([cid], |row| row.get(0)).ok()?;
+    let trimmed = title.trim().to_string();
+    if trimmed.is_empty() {
         None
     } else {
-        Some(title)
+        Some(trimmed)
     }
 }
 

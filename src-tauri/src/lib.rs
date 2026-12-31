@@ -2,6 +2,7 @@ pub mod agent_contract;
 pub mod focus;
 #[cfg(target_os = "windows")]
 pub mod focus_windows;
+pub mod growth;
 pub mod models;
 #[cfg(target_os = "windows")]
 pub mod platform_win;
@@ -12,6 +13,7 @@ pub mod skins;
 pub mod taiko;
 
 use agent_contract::AgentProfile;
+use growth::{GrowthActionPayload, GrowthConfig, GrowthManager, GrowthSnapshot};
 use models::{
     dario_data_dir, dario_hook_bin_path, hook_binary_filename, resolve_home_dir, AgentPluginStatus,
     AgentUserOverride, AppSettings, FocusTarget, HitRect, HookEventKind, HookPayload,
@@ -52,6 +54,7 @@ const TRAY_ID: &str = "dario-pet-tray";
 
 pub struct AppCore {
     pub queue: Mutex<QueueManager>,
+    pub growth: Mutex<GrowthManager>,
     pub settings: Mutex<AppSettings>,
     pub hit_rects: Mutex<Vec<HitRect>>,
     /// 缓存宠物窗口逻辑坐标与缩放倍率 `(x, y, scale)`，避免后台 30Hz 线程同步打主线程造成休眠/弹窗卡死！
@@ -70,6 +73,7 @@ impl AppCore {
         }
         Self {
             queue: Mutex::new(QueueManager::new()),
+            growth: Mutex::new(GrowthManager::load()),
             settings: Mutex::new(settings),
             hit_rects: Mutex::new(vec![HitRect {
                 x: 80.0,
@@ -92,7 +96,54 @@ impl AppCore {
         }
     }
 
+    pub fn emit_growth(&self, snap: &GrowthSnapshot) {
+        if let Ok(guard) = self.app_handle.lock() {
+            if let Some(app) = guard.as_ref() {
+                let _ = app.emit("pet-growth-changed", snap);
+            }
+        }
+    }
+
+    pub fn handle_growth_action(&self, payload: GrowthActionPayload) -> GrowthSnapshot {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let snap = {
+            let mut g = self.growth.lock().unwrap();
+            match payload.action.as_str() {
+                "config" => {
+                    if let Some(cfg) = payload.config {
+                        g.set_config(cfg)
+                    } else {
+                        g.snapshot_at(now_ms)
+                    }
+                }
+                "simulate_task" => {
+                    let count = payload.count.unwrap_or(1).clamp(1, 50);
+                    let dur = payload.duration_secs.unwrap_or(120.0);
+                    let mut last = g.snapshot_at(now_ms);
+                    for i in 0..count {
+                        last = g.record_task_complete(
+                            dur,
+                            payload.end_reason.as_deref(),
+                            now_ms + (i as i64) * 1000,
+                        );
+                    }
+                    last
+                }
+                "simulate_idle" => {
+                    let hours = payload.idle_hours.unwrap_or(48.0);
+                    g.simulate_idle_hours(hours, now_ms)
+                }
+                "blowout" => g.record_blowout_survived(now_ms),
+                "reset" => g.reset_progress(),
+                _ => g.snapshot_at(now_ms),
+            }
+        };
+        self.emit_growth(&snap);
+        snap
+    }
+
     pub fn handle_hook_event(&self, payload: HookPayload) -> PetEventEnvelope {
+        let is_child_end = matches!(payload.event, HookEventKind::ChildEnd);
         let (kind, task, snapshot, should_emit) = {
             let mut q = self.queue.lock().unwrap();
             let (k, t, emit) = match payload.event {
@@ -127,6 +178,31 @@ impl AppCore {
         };
         if should_emit {
             self.emit_envelope(&env);
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let growth_snap = {
+                let mut g = self.growth.lock().unwrap();
+                if env.kind == "started" {
+                    Some(g.record_task_start(now_ms))
+                } else if env.kind == "completed" {
+                    let dur_secs = env
+                        .task
+                        .as_ref()
+                        .map(|t| {
+                            let end_ts = t.completed_at.unwrap_or(now_ms);
+                            ((end_ts - t.started_at).max(0) as f64) / 1000.0
+                        })
+                        .unwrap_or(45.0);
+                    let reason = env.task.as_ref().and_then(|t| t.end_reason.as_deref());
+                    Some(g.record_task_complete(dur_secs, reason, now_ms))
+                } else if is_child_end {
+                    Some(g.record_subagent_end(now_ms))
+                } else {
+                    None
+                }
+            };
+            if let Some(snap) = growth_snap {
+                self.emit_growth(&snap);
+            }
         }
         env
     }
@@ -175,6 +251,14 @@ impl ServerCallbacks for BridgeCallbacks {
 
     fn get_snapshot(&self) -> QueueSnapshot {
         self.core.queue.lock().unwrap().snapshot()
+    }
+
+    fn get_growth(&self) -> GrowthSnapshot {
+        self.core.growth.lock().unwrap().snapshot()
+    }
+
+    fn on_growth_action(&self, payload: GrowthActionPayload) -> GrowthSnapshot {
+        self.core.handle_growth_action(payload)
     }
 }
 
@@ -799,6 +883,50 @@ fn open_agents_dir() -> Result<String, String> {
     #[cfg(not(target_os = "windows"))]
     let _ = std::process::Command::new("open").arg(&dir).spawn();
     Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn get_growth_state(core: State<Arc<AppCore>>) -> GrowthSnapshot {
+    core.growth.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+fn set_growth_config(core: State<Arc<AppCore>>, config: GrowthConfig) -> GrowthSnapshot {
+    let snap = core.growth.lock().unwrap().set_config(config);
+    core.emit_growth(&snap);
+    snap
+}
+
+#[tauri::command]
+fn trigger_growth_action(
+    core: State<Arc<AppCore>>,
+    payload: GrowthActionPayload,
+) -> GrowthSnapshot {
+    core.handle_growth_action(payload)
+}
+
+#[tauri::command]
+fn record_growth_blowout(core: State<Arc<AppCore>>) -> GrowthSnapshot {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let snap = core.growth.lock().unwrap().record_blowout_survived(now_ms);
+    core.emit_growth(&snap);
+    snap
+}
+
+#[tauri::command]
+fn trigger_growth_effect(app: AppHandle, effect: String) {
+    let _ = app.emit("pet-trigger-growth-effect", effect);
+}
+
+#[tauri::command]
+fn trigger_rollcall_preview(app: AppHandle, mode: Option<String>) {
+    let m = mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rollcall")
+        .to_string();
+    let _ = app.emit("pet-trigger-rollcall", m);
 }
 
 #[tauri::command]
@@ -1498,6 +1626,12 @@ pub fn run() {
             set_agent_feeder_override,
             open_agents_dir,
             trigger_agent_feeder_test,
+            trigger_rollcall_preview,
+            get_growth_state,
+            set_growth_config,
+            trigger_growth_action,
+            record_growth_blowout,
+            trigger_growth_effect,
             install_agent_plugin,
             uninstall_agent_plugin,
             install_all_detected_plugins,

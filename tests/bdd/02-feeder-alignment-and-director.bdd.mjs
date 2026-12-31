@@ -10,6 +10,8 @@ import {
   pickAgentQuip,
   resolveFeederForTask,
 } from '../../src/feederAlign.js';
+import { sceneFor } from '../../src/taskScenes.js';
+import { claudeQuips, voices } from '../../src/claudeQuips.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -206,6 +208,63 @@ export function register({ feature, scenario }) {
       await then('任意 Agent 切换为 button-dragon 均被统一契约正确识别', () => {
         assert.equal(cursorResolved.preset, 'button-dragon');
         assert.equal(codexOverrideResolved.preset, 'button-dragon');
+      });
+    });
+
+    scenario('子代理点名 (rollCall) 模块独立解耦且支持资源完整校验', async ({ given, when, then }) => {
+      const files = ['rollCall.js', 'rollCall.css', 'inspector.svg', 'resetKey.js'];
+      await given('已脱离养成体系独立封装的 rollCall 源码与素材', () => {
+        for (const f of files) {
+          const p = path.join(REPO_ROOT, 'src', f);
+          assert.ok(fs.existsSync(p), `缺少子代理点名文件：${p}`);
+        }
+      });
+      let rollCallSrc = '';
+      await when('检查 rollCall.js 模块依赖边界', () => {
+        rollCallSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'rollCall.js'), 'utf8');
+      });
+      await then('rollCall.js 不依赖 growth.js，复用 6 档 claudeQuips 语料，且导出 helpers 与 rollCallCast', () => {
+        assert.equal(rollCallSrc.includes('./growth.js'), false);
+        assert.ok(rollCallSrc.includes('export function helpers'));
+        assert.ok(rollCallSrc.includes('export function rollCallCast'));
+      });
+    });
+
+    scenario('5 场景动态语境骚话库 (taskScenes + claudeQuips) 覆盖封号、限额、降智追问、子代理团队与深夜加班', async ({ given, when, then }) => {
+      const noon = new Date('2026-12-31T14:00:00+08:00').getTime();
+      const midnight = new Date('2026-12-31T23:30:00+08:00').getTime();
+      let scHold;
+      let scLimit;
+      let scRetry;
+      let scTeam;
+      let scNight;
+      let teamLines;
+
+      await given('6 档达里奥动态骚话语料库与标准蛇形命名 endReason', () => {
+        assert.equal(voices.length, 6);
+      });
+
+      await when('分别对封号、限额、同会话追问、Codex+Claude 并发带子代理、深夜跑单调用 sceneFor 与 claudeQuips', () => {
+        scHold = sceneFor({ running: [], completed: [{ endReason: 'account_hold', completedAt: noon - 2000 }] }, 5, noon);
+        scLimit = sceneFor({ running: [], completed: [{ endReason: 'rate_limit', completedAt: noon - 2000 }] }, 5, noon);
+        scRetry = sceneFor({ running: [{ agent: 'claude-code', followup: true }], completed: [] }, 5, noon);
+        const comboRunning = [
+          { agent: 'claude-code', children: [{ id: 'c1', done: false }] },
+          { agent: 'codex', children: [] },
+        ];
+        scTeam = sceneFor({ running: comboRunning, completed: [] }, 5, noon);
+        teamLines = claudeQuips(scTeam, comboRunning, 5, 0);
+        scNight = sceneFor({ running: [{ agent: 'claude-code', children: [] }], completed: [] }, 5, midnight);
+      });
+
+      await then('5 种语境精准判定且组合联动台词正常产出', () => {
+        assert.equal(scHold.hold, true);
+        assert.equal(scLimit.key, 'limit');
+        assert.equal(scRetry.key, 'retry');
+        assert.equal(scTeam.key, 'team');
+        assert.equal(scNight.key, 'overtime');
+        assert.ok(teamLines.some((l) => l.text.includes('Codex 写，Claude 审')));
+        assert.ok(teamLines.some((l) => l.text.includes('子代理')));
       });
     });
   });

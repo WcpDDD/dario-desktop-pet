@@ -26,6 +26,9 @@ pub trait AgentPlugin: Send + Sync {
     fn has_any_hook(&self) -> bool {
         false
     }
+    fn supports_subagent(&self) -> bool {
+        false
+    }
     fn needs_update(&self) -> bool {
         !self.is_installed() && self.has_any_hook()
     }
@@ -53,6 +56,7 @@ pub trait AgentPlugin: Send + Sync {
             },
             has_custom_feeder: false,
             override_source: "builtin".to_string(),
+            supports_subagent: self.supports_subagent(),
         }
     }
 }
@@ -249,63 +253,6 @@ fn has_app_installed(app_names: &[&str]) -> bool {
     false
 }
 
-/// 模式 1：Claude Code / Gemini CLI / WorkBuddy 嵌套 matcher 数组风格：
-/// { "hooks": { "<Event>": [ { "matcher": "", "hooks": [ { "type": "command", "command": "..." } ] } ] } }
-fn install_nested_matcher_hooks(
-    path: &Path,
-    hook_bin: &Path,
-    agent_id: &str,
-    start_event: &str,
-    end_event: &str,
-    json_ack: bool,
-) -> Result<String, String> {
-    install_nested_matcher_hooks_ex(path, hook_bin, agent_id, start_event, end_event, json_ack, false)
-}
-
-fn install_nested_matcher_hooks_ex(
-    path: &Path,
-    hook_bin: &Path,
-    agent_id: &str,
-    start_event: &str,
-    end_event: &str,
-    json_ack: bool,
-    bash_paths: bool,
-) -> Result<String, String> {
-    let mut root = read_json_or_empty(path)?;
-    let root_obj = root
-        .as_object_mut()
-        .ok_or_else(|| "配置文件根节点不是 JSON 对象".to_string())?;
-    let hooks_obj = root_obj
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| "hooks 字段不是 JSON 对象".to_string())?;
-
-    for (ev_key, ev_kind) in [(start_event, "start"), (end_event, "end")] {
-        let cmd = build_hook_cmd_ex(hook_bin, agent_id, ev_kind, json_ack, bash_paths);
-        let arr = hooks_obj
-            .entry(ev_key)
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or_else(|| format!("hooks.{} 不是数组", ev_key))?;
-
-        // 去重：先移除旧版 dario-hook 条目，保证幂等
-        arr.retain(|entry| !entry.to_string().contains(HOOK_MARKER));
-        arr.push(json!({
-            "matcher": "",
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": cmd
-                }
-            ]
-        }));
-    }
-
-    write_json_pretty(path, &root)?;
-    Ok(format!("已安装 {} Hook 到 {}", agent_id, path.display()))
-}
-
 fn uninstall_nested_matcher_hooks(
     path: &Path,
     agent_id: &str,
@@ -404,7 +351,8 @@ pub struct AntigravityPlugin;
 impl AgentPlugin for AntigravityPlugin {
     fn id(&self) -> &str { "antigravity" }
     fn name(&self) -> &str { "Antigravity" }
-    fn description(&self) -> &str { "原生全局 hooks.json 监听 PreInvocation（开始）与 Stop（完成），保留原有全部 Hook" }
+    fn description(&self) -> &str { "原生 hooks.json 监听 PreInvocation / Stop，同库只读识别子代理、取消与错误状态" }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf {
         resolve_home_dir().join(".gemini").join("config").join("hooks.json")
     }
@@ -727,6 +675,13 @@ const CURSOR_EVENTS: &[(&str, &str)] = &[
     ("subagentStop", "childend"),
 ];
 
+const GEMINI_CLI_EVENTS: &[(&str, &str, &str)] = &[
+    ("BeforeAgent", "start", ""),
+    ("AfterAgent", "end", ""),
+    ("BeforeTool", "childstart", "codebase_investigator|generalist_agent|.*_agent"),
+    ("AfterTool", "childend", "codebase_investigator|generalist_agent|.*_agent"),
+];
+
 const WORKBUDDY_EVENTS: &[(&str, &str)] = &[
     ("UserPromptSubmit", "start"),
     ("Stop", "end"),
@@ -740,6 +695,7 @@ impl AgentPlugin for ClaudeCodePlugin {
     fn id(&self) -> &str { "claude-code" }
     fn name(&self) -> &str { "Claude Code" }
     fn description(&self) -> &str { "跟踪主任务、子代理、中断与 API 失败（StopFailure），自动保留终端会话定位" }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".claude").join("settings.json") }
     fn hook_events(&self) -> Vec<String> {
         CLAUDE_CODE_EVENTS.iter().map(|(e, _)| (*e).to_string()).collect()
@@ -787,6 +743,7 @@ impl AgentPlugin for CursorPlugin {
     fn id(&self) -> &str { "cursor" }
     fn name(&self) -> &str { "Cursor" }
     fn description(&self) -> &str { "监听 beforeSubmitPrompt / stop 与 subagentStart / subagentStop，支持子代理与多项目窗口精准聚焦" }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".cursor").join("hooks.json") }
     fn hook_events(&self) -> Vec<String> {
         CURSOR_EVENTS.iter().map(|(e, _)| (*e).to_string()).collect()
@@ -847,6 +804,7 @@ impl AgentPlugin for CodexPlugin {
     fn description(&self) -> &str {
         "跟踪主任务、子代理与中断，保留已有 notify。桌面版安装后请在 Settings → Hooks 信任命令"
     }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".codex").join("hooks.json") }
     fn hook_events(&self) -> Vec<String> {
         CODEX_EVENTS.iter().map(|(e, _)| (*e).to_string()).collect()
@@ -948,20 +906,69 @@ pub struct GeminiCliPlugin;
 impl AgentPlugin for GeminiCliPlugin {
     fn id(&self) -> &str { "gemini-cli" }
     fn name(&self) -> &str { "Gemini CLI" }
-    fn description(&self) -> &str { "监听 BeforeAgent（开始）与 AfterAgent（完成）官方 Hook" }
+    fn description(&self) -> &str { "监听 BeforeAgent / AfterAgent 及内置子代理工具调用（BeforeTool / AfterTool）" }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf { resolve_home_dir().join(".gemini").join("settings.json") }
-    fn hook_events(&self) -> Vec<String> { vec!["BeforeAgent".into(), "AfterAgent".into()] }
+    fn hook_events(&self) -> Vec<String> {
+        GEMINI_CLI_EVENTS.iter().map(|(e, _, _)| (*e).to_string()).collect()
+    }
     fn detect(&self) -> bool {
         resolve_home_dir().join(".gemini").exists() || which_exists("gemini")
     }
     fn is_installed(&self) -> bool {
-        check_nested_matcher_installed(&self.config_path(), "BeforeAgent", "AfterAgent")
+        let pairs: Vec<(&str, &str)> = GEMINI_CLI_EVENTS.iter().map(|(e, k, _)| (*e, *k)).collect();
+        count_nested_event_hooks(&self.config_path(), self.id(), &pairs, true, false) == pairs.len()
+    }
+    fn has_any_hook(&self) -> bool {
+        let pairs: Vec<(&str, &str)> = GEMINI_CLI_EVENTS.iter().map(|(e, k, _)| (*e, *k)).collect();
+        has_any_nested_hook(&self.config_path(), self.id(), &pairs, false)
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
-        install_nested_matcher_hooks(&self.config_path(), hook_bin, self.id(), "BeforeAgent", "AfterAgent", true)
+        let path = self.config_path();
+        let mut root = read_json_or_empty(&path)?;
+        let hooks = root
+            .as_object_mut()
+            .ok_or("配置文件根节点不是 JSON 对象")?
+            .entry("hooks")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or("hooks 字段不是 JSON 对象")?;
+        for (event, kind, matcher) in GEMINI_CLI_EVENTS {
+            let groups = hooks
+                .entry(*event)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or_else(|| format!("hooks.{} 不是数组", event))?;
+            groups.retain_mut(|group| {
+                let Some(items) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                let before = items.len();
+                items.retain(|item| !owns_agent_command(self.id(), item, false));
+                before == 0 || !items.is_empty()
+            });
+            let cmd = build_hook_cmd_ex(hook_bin, self.id(), kind, true, false);
+            groups.push(json!({
+                "matcher": matcher,
+                "hooks": [{
+                    "type": "command",
+                    "command": cmd
+                }]
+            }));
+        }
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已安装 gemini-cli Hook（含子代理工具拦截）到 {}", path.display()))
     }
     fn uninstall(&self) -> Result<String, String> {
-        uninstall_nested_matcher_hooks(&self.config_path(), self.id(), "BeforeAgent", "AfterAgent")
+        let path = self.config_path();
+        if !path.exists() {
+            return Ok("gemini-cli 未安装 Hook".into());
+        }
+        let pairs: Vec<(&str, &str)> = GEMINI_CLI_EVENTS.iter().map(|(e, k, _)| (*e, *k)).collect();
+        let mut root = read_json_or_empty(&path)?;
+        update_nested_event_hooks(self.id(), &pairs, &mut root, None, true, false, None)?;
+        write_json_pretty(&path, &root)?;
+        Ok(format!("已从 {} 卸载 gemini-cli Hook", path.display()))
     }
 }
 
@@ -1005,12 +1012,15 @@ impl AgentPlugin for WindsurfPlugin {
     }
 }
 
+const OPENCODE_HOOK_VERSION: &str = "DARIO-OPENCODE-HOOK-V2";
+
 /// 6. OpenCode (~/.config/opencode/plugins/dario-pet-hook.js)
 pub struct OpenCodePlugin;
 impl AgentPlugin for OpenCodePlugin {
     fn id(&self) -> &str { "opencode" }
     fn name(&self) -> &str { "OpenCode" }
-    fn description(&self) -> &str { "以独立插件文件接入 session.status 与 session.idle，零改动原配置" }
+    fn description(&self) -> &str { "独立插件接入 session.status / session.idle 与 parentID 子代理会话追踪" }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf {
         if std::env::var_os("DARIO_HOME_OVERRIDE").is_none() {
             if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
@@ -1028,11 +1038,23 @@ impl AgentPlugin for OpenCodePlugin {
             .join("plugins")
             .join("dario-pet-hook.js")
     }
-    fn hook_events(&self) -> Vec<String> { vec!["session.status".into(), "session.idle".into()] }
+    fn hook_events(&self) -> Vec<String> {
+        vec![
+            "session.created".into(),
+            "session.updated".into(),
+            "session.status".into(),
+            "session.idle".into(),
+        ]
+    }
     fn detect(&self) -> bool {
         resolve_home_dir().join(".config").join("opencode").exists() || which_exists("opencode")
     }
     fn is_installed(&self) -> bool {
+        fs::read_to_string(self.config_path())
+            .map(|s| s.contains(OPENCODE_HOOK_VERSION))
+            .unwrap_or(false)
+    }
+    fn has_any_hook(&self) -> bool {
         self.config_path().exists()
     }
     fn install(&self, hook_bin: &Path) -> Result<String, String> {
@@ -1043,14 +1065,16 @@ impl AgentPlugin for OpenCodePlugin {
         let bin_str = hook_bin.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
         let js = format!(
             r#"// Auto-generated by Dario Desktop Pet (dario-hook)
+// {ver}
 import {{ spawn }} from "node:child_process";
 
 const HOOK_BIN = "{bin}";
 
-function notify(event, sessionId, cwd, title) {{
+function notify(event, sessionId, cwd, title, childId) {{
   try {{
     const args = ["--agent", "opencode", "--event", event];
     if (sessionId) args.push("--session", String(sessionId));
+    if (childId) args.push("--child-id", String(childId));
     if (cwd) args.push("--cwd", String(cwd));
     if (title) args.push("--title", String(title));
     const child = spawn(HOOK_BIN, args, {{ stdio: "ignore", detached: true, windowsHide: true }});
@@ -1058,20 +1082,55 @@ function notify(event, sessionId, cwd, title) {{
   }} catch {{}}
 }}
 
-export const DarioPetHookPlugin = async ({{ directory }}) => ({{
-  event: async ({{ event }}) => {{
-    if (event.type === "session.status" && event.properties?.status?.type === "busy") {{
-      notify("start", event.properties?.sessionID, directory, "");
-    }} else if (event.type === "session.idle") {{
-      notify("end", event.properties?.sessionID, directory, "");
+export const DarioPetHookPlugin = async ({{ directory }}) => {{
+  const childParents = new Map();
+  const sessionTitles = new Map();
+
+  function rememberSession(info) {{
+    if (!info || !info.id) return;
+    const sid = String(info.id);
+    if (typeof info.title === "string" && info.title.trim()) {{
+      sessionTitles.set(sid, info.title.trim());
     }}
-  }},
-}});
+    const parent = info.parentID || info.parentId || info.parent_id;
+    if (parent && String(parent) !== sid) {{
+      childParents.set(sid, String(parent));
+    }}
+  }}
+
+  return {{
+    event: async ({{ event }}) => {{
+      if (event.type === "session.created" || event.type === "session.updated") {{
+        rememberSession(event.properties?.info || event.properties);
+        return;
+      }}
+      const sid = event.properties?.sessionID ? String(event.properties.sessionID) : "";
+      if (!sid) return;
+      const parentId = childParents.get(sid);
+      const title = sessionTitles.get(sid) || "";
+
+      if (event.type === "session.status" && event.properties?.status?.type === "busy") {{
+        if (parentId) {{
+          notify("childstart", parentId, directory, title || "子代理", sid);
+        }} else {{
+          notify("start", sid, directory, title, null);
+        }}
+      }} else if (event.type === "session.idle") {{
+        if (parentId) {{
+          notify("childend", parentId, directory, title, sid);
+        }} else {{
+          notify("end", sid, directory, title, null);
+        }}
+      }}
+    }},
+  }};
+}};
 "#,
+            ver = OPENCODE_HOOK_VERSION,
             bin = bin_str
         );
         fs::write(&path, js).map_err(|e| format!("写入 OpenCode 插件失败: {}", e))?;
-        Ok(format!("已安装 OpenCode 插件到 {}", path.display()))
+        Ok(format!("已安装 OpenCode 插件（含子代理追踪）到 {}", path.display()))
     }
     fn uninstall(&self) -> Result<String, String> {
         let path = self.config_path();
@@ -1088,6 +1147,7 @@ pub struct DshPlugin;
 
 const DSH_BEGIN_MARK: &str = "# BEGIN DARIO-PET-DSH-HOOK";
 const DSH_END_MARK: &str = "# END DARIO-PET-DSH-HOOK";
+const DSH_HOOK_VERSION: &str = "DARIO-DSH-HOOK-V2";
 
 impl DshPlugin {
     fn script_path() -> PathBuf {
@@ -1148,13 +1208,18 @@ impl AgentPlugin for DshPlugin {
     fn id(&self) -> &str { "dsh" }
     fn name(&self) -> &str { "DeepSeek Harness (DSH)" }
     fn description(&self) -> &str {
-        "全局 ~/.dsh/cordis.patch.yml 挂载轻量 Cordis 插件（覆盖 dsh web / headless），触发专属大肥鱼女仆跪滑硬塞动画"
+        "全局 ~/.dsh/cordis.patch.yml 挂载轻量 Cordis 插件（覆盖主会话与 subagent/start|end 子代理）"
     }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf {
         resolve_home_dir().join(".dsh").join("cordis.patch.yml")
     }
     fn hook_events(&self) -> Vec<String> {
-        vec!["agent/status (running → idle)".into(), "agent/inbox/inserted".into()]
+        vec![
+            "agent/status (running → idle)".into(),
+            "subagent/start".into(),
+            "subagent/end".into(),
+        ]
     }
     fn detect(&self) -> bool {
         if resolve_home_dir().join(".dsh").exists() || which_exists("dsh") {
@@ -1206,11 +1271,19 @@ impl AgentPlugin for DshPlugin {
         false
     }
     fn is_installed(&self) -> bool {
-        let script_ok = Self::script_path().exists();
+        let script_ok = fs::read_to_string(Self::script_path())
+            .map(|s| s.contains(DSH_HOOK_VERSION))
+            .unwrap_or(false);
         let patch_ok = fs::read_to_string(self.config_path())
             .map(|s| s.contains("dario-pet-hook") && s.contains("dsh-dario-hook.mjs"))
             .unwrap_or(false);
         script_ok && patch_ok
+    }
+    fn has_any_hook(&self) -> bool {
+        Self::script_path().exists()
+            || fs::read_to_string(self.config_path())
+                .map(|s| s.contains("dario-pet-hook") && s.contains("dsh-dario-hook.mjs"))
+                .unwrap_or(false)
     }
     fn install(&self, _hook_bin: &Path) -> Result<String, String> {
         let script_path = Self::script_path();
@@ -1219,7 +1292,8 @@ impl AgentPlugin for DshPlugin {
         }
         let js = r#"/**
  * DarioPet ↔ DeepSeek Harness (dsh) 原生 Cordis 监听插件
- * 通过 ~/.dsh/cordis.patch.yml 挂载，一次配置同时覆盖 dsh web / dsh headless。
+ * DARIO-DSH-HOOK-V2
+ * 通过 ~/.dsh/cordis.patch.yml 挂载，一次配置同时覆盖 dsh web / dsh headless 与子代理事件。
  */
 
 import { readFileSync } from 'node:fs';
@@ -1276,6 +1350,7 @@ async function postHook(payload) {
 export function apply(ctx) {
   const sessionTitles = new Map();
   const activeSessions = new Set();
+  const subagentParents = new Map(); // childSessionId -> parentSessionId
 
   function getSessionUrl(sessionId) {
     try {
@@ -1299,8 +1374,37 @@ export function apply(ctx) {
   }
 
   if (DEBUG_LOG) {
-    console.log('[dario-pet-hook] mounted on dsh! hookUrl=', HOOK_URL);
+    console.log('[dario-pet-hook] mounted on dsh (V2)! hookUrl=', resolveHookUrl());
   }
+
+  // 原生子代理事件（@deepseek-ai/dsh-subagent）
+  ctx.on('subagent/start', (info) => {
+    const childId = String(info?.id || info?.runId || '');
+    const parentId = String(info?.parentSessionId || '');
+    if (!childId || !parentId || childId === parentId) return;
+    subagentParents.set(childId, parentId);
+    const role = trimTitle(info?.provider || sessionTitles.get(childId) || '子代理', '子代理');
+    void postHook({
+      agent: 'dsh',
+      event: 'childstart',
+      sessionId: parentId,
+      childId,
+      title: role,
+    });
+  });
+
+  ctx.on('subagent/end', (info) => {
+    const childId = String(info?.id || info?.runId || '');
+    const parentId = String(info?.parentSessionId || subagentParents.get(childId) || '');
+    if (!childId || !parentId || childId === parentId) return;
+    void postHook({
+      agent: 'dsh',
+      event: 'childend',
+      sessionId: parentId,
+      childId,
+      title: trimTitle(info?.provider || sessionTitles.get(childId) || '子代理', '子代理'),
+    });
+  });
 
   ctx.on('agent/inbox/inserted', ({ agent, message }) => {
     const sid = String(agent?.id || '');
@@ -1319,7 +1423,7 @@ export function apply(ctx) {
 
   ctx.on('agent/status', ({ agent, status }) => {
     const sid = String(agent?.id || '');
-    if (!sid) return;
+    if (!sid || subagentParents.has(sid)) return;
     const title = sessionTitles.get(sid) || `DSH 会话 ${sid.slice(0, 6)}`;
     const cwd = getSessionCwd(agent);
     const webUrl = getSessionUrl(sid);
@@ -1351,7 +1455,7 @@ export function apply(ctx) {
 
   ctx.on('agent/disposed', ({ agent }) => {
     const sid = String(agent?.id || '');
-    if (!sid || !activeSessions.has(sid)) return;
+    if (!sid || subagentParents.has(sid) || !activeSessions.has(sid)) return;
     activeSessions.delete(sid);
     void postHook({
       agent: 'dsh',
@@ -1465,6 +1569,9 @@ impl AgentPlugin for DynamicCustomPlugin {
     fn name(&self) -> &str { &self.name }
     fn description(&self) -> &str { &self.description }
     fn source(&self) -> &str { "custom" }
+    fn supports_subagent(&self) -> bool {
+        self.event_pairs().iter().any(|(_, k)| k == "childstart" || k == "childend")
+    }
     fn config_path(&self) -> PathBuf {
         resolve_home_dir().join(&self.hook.config_relative_path)
     }
@@ -1608,6 +1715,7 @@ impl AgentPlugin for WorkBuddyPlugin {
     fn id(&self) -> &str { "workbuddy" }
     fn name(&self) -> &str { "WorkBuddy" }
     fn description(&self) -> &str { "监听 UserPromptSubmit / Stop 与 SubagentStart / SubagentStop（Windows 自动兼容 Git Bash 路径）" }
+    fn supports_subagent(&self) -> bool { true }
     fn config_path(&self) -> PathBuf {
         // 与 WorkBuddy 实机源码对齐：优先读取 WORKBUDDY_CONFIG_DIR（测试隔离时尊重 DARIO_HOME_OVERRIDE），
         // 海外版目录 `~/.workbuddy-ai` 存在且 `~/.workbuddy` 不存在时自动适配。

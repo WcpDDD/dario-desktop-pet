@@ -54,7 +54,8 @@ export class DarioSkinManager {
     this.defaultTexture = null;
     this.registry = new Map();
     this.orderedIds = [];
-    this.activeSkinId = 'christmas';
+    this.activeSkinId = 'default';
+    this.textureDecorator = null;
 
     this.skinTextures = new Map(); // skinId -> { url, tex }
     this.hatTextures = new Map(); // skinId -> { url, tex }
@@ -268,14 +269,37 @@ export class DarioSkinManager {
     this.setSkin(on ? 'christmas' : 'default', withBounce);
   }
 
+  setTextureDecorator(fn) {
+    this.textureDecorator = typeof fn === 'function' ? fn : null;
+    this.refreshTexture();
+  }
+
+  refreshTexture() {
+    this._applyActiveSkinNow(false);
+  }
+
+  _resolveFinalTexture(skin, baseTex) {
+    if (!baseTex || !baseTex.valid) return baseTex;
+    if (this.textureDecorator) {
+      try {
+        const decorated = this.textureDecorator(skin.id, baseTex);
+        if (decorated && decorated.valid) return decorated;
+      } catch (err) {
+        console.warn('[DarioSkin] textureDecorator failed:', err);
+      }
+    }
+    return baseTex;
+  }
+
   _applyActiveSkinNow(triggerBounce) {
     const skin = this.getActiveSkin();
 
-    // 1. 热替换 Live2D 主 UV 纹理（Live2DModel._render 每帧自动绑定 l2dModel.textures[0]）
+    // 1. 热替换 Live2D 主 UV 纹理（支持与成长系统等外挂纹理装饰器解耦叠加！）
     if (this.l2dModel && Array.isArray(this.l2dModel.textures) && this.l2dModel.textures.length > 0) {
-      const targetTex = !skin.textureUrl
+      const baseTex = !skin.textureUrl
         ? this.defaultTexture
         : this.skinTextures.get(skin.id)?.tex || this.defaultTexture;
+      const targetTex = this._resolveFinalTexture(skin, baseTex);
       if (targetTex && targetTex.valid && this.l2dModel.textures[0] !== targetTex) {
         this.l2dModel.textures[0] = targetTex;
       }
@@ -347,9 +371,12 @@ export class DarioSkinManager {
     const skin = this.getActiveSkin();
     if (!landmarks || !landmarks.bounds.width) return;
 
-    // 异步纹理加载完成后自动切换生效
-    if (this.l2dModel && skin.textureUrl) {
-      const targetTex = this.skinTextures.get(skin.id)?.tex;
+    // 异步纹理加载完成后自动切换生效（保持通过装饰器叠加成长 UV，绝不覆盖解耦层）
+    if (this.l2dModel && Array.isArray(this.l2dModel.textures) && this.l2dModel.textures.length > 0) {
+      const baseTex = !skin.textureUrl
+        ? this.defaultTexture
+        : this.skinTextures.get(skin.id)?.tex || this.defaultTexture;
+      const targetTex = this._resolveFinalTexture(skin, baseTex);
       if (targetTex && targetTex.valid && this.l2dModel.textures[0] !== targetTex) {
         this.l2dModel.textures[0] = targetTex;
       }

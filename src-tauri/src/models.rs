@@ -236,6 +236,8 @@ pub struct ChildTask {
 #[serde(rename_all = "camelCase")]
 pub struct TaskItem {
     #[serde(default)]
+    pub followup: bool,
+    #[serde(default)]
     pub end_reason: Option<String>,
     #[serde(default)]
     pub children: Vec<ChildTask>,
@@ -375,8 +377,8 @@ impl Default for AppSettings {
             sfx_enabled: true,
             click_through: true,
             quips_enabled: true,
-            christmas_dress: true,
-            active_skin: Some("christmas".to_string()),
+            christmas_dress: false,
+            active_skin: Some("default".to_string()),
             watermelon_max: 5,
             overload_blowout: true,
             overload_threshold: 6,
@@ -408,6 +410,8 @@ pub struct AgentPluginStatus {
     pub has_custom_feeder: bool,
     #[serde(default)]
     pub override_source: String,
+    #[serde(default)]
+    pub supports_subagent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

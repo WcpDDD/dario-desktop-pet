@@ -35,6 +35,7 @@ export function register({ feature, scenario }) {
           'queue::tests::out_of_order_end_never_consumes_another_thread ... ok',
           'skins::tests::discovers_custom_skin_and_blocks_traversal ... ok',
           'taiko::tests::discovers_tja_and_standalone_audio_and_blocks_traversal ... ok',
+          'growth::tests::bdd_growth_duration_floor_diminishing_and_permanent_levels ... ok',
         ]) {
           assert.ok(out.includes(expectedTest), `缺少必过用例: ${expectedTest}`);
         }
