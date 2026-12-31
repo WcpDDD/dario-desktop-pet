@@ -46,7 +46,7 @@
   white-space: pre-line;
   text-wrap: balance;
   padding: 6px 10px;
-  font: 600 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  font: 600 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   text-align: center;
   color: #1e3a8a;
   background: linear-gradient(#f0f9ff, #dbeafe);
