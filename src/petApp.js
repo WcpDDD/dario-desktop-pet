@@ -7,6 +7,8 @@ import { DarioLandmarks } from './petLandmarks.js';
 import { DarioPetRenderer } from './petRenderer.js';
 import { createDragonFeed } from './dragonFeed.js';
 import { createRollCall } from './rollCall.js';
+import { sceneFor } from './taskScenes.js';
+import { claudeQuips } from './claudeQuips.js';
 import { TaikoAudioEngine, TaikoHitController } from './taikoHit.js';
 import { TaikoGameController } from './taikoGame.js';
 import { findAgentProfile, pickAgentQuip } from './feederAlign.js';
@@ -564,13 +566,29 @@ function positionQuipBubble() {
 
 function sayQuip(category, force = false) {
   if (!quipsEnabled && !force) return;
-  let list = QUIPS[category];
-  if (category === 'idle') {
-    const skinQuips = (renderer.skinManager.getActiveSkin()?.quips || []).map((t) => ({
-      text: t,
-      style: 'smug',
-    }));
-    list = [...(QUIPS.idle || []), ...skinQuips];
+  let list = QUIPS[category] || [];
+  if (category === 'idle' || category === 'running' || category === 'watermelonMax') {
+    const max = renderer.watermelonMax || 5;
+    const scene = sceneFor(queues, max);
+    const dynamicLines = claudeQuips(scene, queues.running || [], max);
+    // 封号 / 限额 / 降智追问 / 多子代理团队 / 深夜加班语境优先直接蹦专属场景骚话！
+    const isUrgentScene =
+      Boolean(scene.hold) ||
+      scene.key === 'limit' ||
+      scene.key === 'retry' ||
+      scene.key === 'team' ||
+      scene.key === 'overtime';
+    if (isUrgentScene && dynamicLines.length > 0) {
+      list = dynamicLines;
+    } else if (category === 'idle') {
+      const skinQuips = (renderer.skinManager.getActiveSkin()?.quips || []).map((t) => ({
+        text: t,
+        style: 'smug',
+      }));
+      list = [...(QUIPS.idle || []), ...skinQuips, ...dynamicLines];
+    } else if (dynamicLines.length > 0) {
+      list = [...dynamicLines, ...list];
+    }
   }
   if (!list || list.length === 0) return;
   let pick = list[Math.floor(Math.random() * list.length)];
@@ -888,6 +906,13 @@ function handleEnvelope(env) {
       const abnormalQuip = quipsEnabled ? pickAgentQuip(profile, 'abnormal') : null;
       if (abnormalQuip) {
         sayCustomQuip(abnormalQuip, 'sweat', 4200);
+      } else if (quipsEnabled && (env.task.endReason === 'rate_limit' || env.task.endReason === 'account_hold')) {
+        const sc = sceneFor(queues, renderer.watermelonMax || 5);
+        const lines = claudeQuips(sc, queues.running || [], renderer.watermelonMax || 5);
+        if (lines.length > 0) {
+          const pick = lines[Math.floor(Math.random() * lines.length)];
+          sayCustomQuip(pick.text, pick.style || 'sweat', 4600);
+        }
       }
     }
     const completeQuip = !reasonText && quipsEnabled ? pickAgentQuip(profile, 'complete') : null;

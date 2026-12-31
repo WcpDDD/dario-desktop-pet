@@ -236,6 +236,8 @@ pub struct ChildTask {
 #[serde(rename_all = "camelCase")]
 pub struct TaskItem {
     #[serde(default)]
+    pub followup: bool,
+    #[serde(default)]
     pub end_reason: Option<String>,
     #[serde(default)]
     pub children: Vec<ChildTask>,

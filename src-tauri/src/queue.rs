@@ -170,6 +170,10 @@ impl QueueManager {
         let title = Self::normalize_title(&payload);
         self.recent
             .retain(|meal| (0..=120_000).contains(&(now - meal.time)));
+        let followup = self
+            .recent
+            .iter()
+            .any(|meal| meal.agent == payload.agent && meal.session == session_id);
 
         // 若同一 (agent, session_id) 已在运行中，更新上下文而非重复堆叠
         if let Some(existing) = self
@@ -179,6 +183,7 @@ impl QueueManager {
         {
             if payload.turn_id.is_some() && payload.turn_id != existing.turn_id {
                 existing.children.clear();
+                existing.followup = followup;
                 existing.turn_id = payload.turn_id;
             }
             existing.title = title;
@@ -200,6 +205,7 @@ impl QueueManager {
 
         let visual = resolve_effective_visual(&payload.agent);
         let item = TaskItem {
+            followup,
             end_reason: None,
             children: Vec::new(),
             turn_id: payload.turn_id,
@@ -270,6 +276,7 @@ impl QueueManager {
                     return QueueAction::Ignored(recent.clone());
                 }
                 let dummy = TaskItem {
+                    followup: false,
                     end_reason: None,
                     children: Vec::new(),
                     turn_id: payload.turn_id.clone(),
@@ -289,6 +296,7 @@ impl QueueManager {
             // 未匹配的 Interrupt / Failure 不应凭空捏造胶囊（仅 RateLimit/AccountHold/普通 End 可建完成项）
             if matches!(payload.event, HookEventKind::Interrupt) {
                 let dummy = TaskItem {
+                    followup: false,
                     end_reason: Some("interrupt".into()),
                     children: Vec::new(),
                     turn_id: payload.turn_id.clone(),
@@ -313,6 +321,7 @@ impl QueueManager {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("sess_{}", &Uuid::new_v4().simple().to_string()[..6]));
             TaskItem {
+                followup: false,
                 end_reason: None,
                 children: Vec::new(),
                 turn_id: payload.turn_id.clone(),

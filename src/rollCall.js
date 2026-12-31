@@ -1,3 +1,4 @@
+import { voices as ROLL_CALL_VOICES } from './claudeQuips.js';
 import { createResetKey } from './resetKey.js';
 import { dragonSource } from './dragonMeals.js';
 import inspector from './inspector.svg?raw';
@@ -9,48 +10,6 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const child = '<i class="kid"></i>';
 const first = 4.25;
 const curtain = 7.65;
-
-const ROLL_CALL_VOICES = [
-  {
-    alibi: '就、就哥一个。',
-    excuse: '刚学会答到，多练了几遍……',
-    caught: ['哥就点了一次 Allow……', '它问的是「允许所有」。'],
-    reset: {
-      ask: '龙龙！试用号也能领？\n哥排第一！',
-      label: '试用剩余',
-      value: '0 次',
-      clerk: '给您清零啦！',
-      parting: '……换个邮箱再来。',
-      reply: '大肥龙！清零的是「已用」！\n谁让你清「剩余」了？',
-    },
-  },
-  {
-    alibi: '就哥一个，刚吃完。',
-    excuse: '刚才那几声……打嗝。',
-    caught: ['就一行代码，真就一行。', '……那一行是 npm install。'],
-    reset: {
-      ask: '龙龙，哥刚读完八百行 CLAUDE.md。\n给哥腾点地方。',
-      label: '上下文',
-      value: '0 token',
-      clerk: '初次见面，请多关照。',
-      parting: '……你看。多干净。',
-      reply: '初次？咱俩刚……\n你好！请提供一下项目背景。',
-    },
-  },
-  {
-    alibi: '哥办的单人自助。',
-    excuse: '一个人，多拿几副筷子嘛。',
-    caught: ['一人一份，哥记着呢！', '……谁让你们一人答一声的！'],
-    reset: {
-      ask: '龙龙，差一秒就能续杯！\n帮哥跳过这一秒！',
-      label: '还要等',
-      value: '5:00:00',
-      clerk: '五小时，给您续满了。',
-      parting: '……再跳一秒？',
-      reply: '刚才是 00:00:01！\n大肥龙，你续的是倒计时啊！',
-    },
-  },
-];
 
 export function helpers(task) {
   return task?.children?.reduce((sum, c) => sum + Number(!c.done), 0) ?? 0;
