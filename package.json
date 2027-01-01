@@ -12,7 +12,8 @@
     "package:dmg": "bash scripts/build-dmg.sh",
     "package:win": "powershell -ExecutionPolicy Bypass -File scripts/build-win.ps1",
     "test:hooks": "node scripts/test-all-agents.mjs",
-    "test:bdd": "node tests/bdd/run-bdd.mjs"
+    "test:bdd": "node tests/bdd/run-bdd.mjs",
+    "package:linux": "bash scripts/build-linux.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

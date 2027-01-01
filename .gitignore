@@ -21,3 +21,6 @@ src-tauri/resources/
 *.bak
 .env
 .env.local
+
+# Generated Linux Tauri sidecar
+src-tauri/binaries/dario-hook-*

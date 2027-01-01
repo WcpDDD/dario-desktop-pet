@@ -1,0 +1,22 @@
+{
+  "bundle": {
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "externalBin": [
+      "binaries/dario-hook"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "xdg-utils"
+        ]
+      }
+    },
+    "resources": {
+      "../LICENSE": "licenses/LICENSE",
+      "../public/model/ATTRIBUTION.md": "licenses/Live2D-ATTRIBUTION.md"
+    }
+  }
+}

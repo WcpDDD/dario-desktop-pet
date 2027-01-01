@@ -1,9 +1,9 @@
 # DarioPet（达里奥桌宠）
 
-> 一款基于 **Tauri v2 + Live2D + Rust** 的 **macOS & Windows** AI Agent 桌面宠物：统一监听本机所有主流 AI Coding Agent 的任务开始与完成，用“吞进西瓜肚 → Claude Logo 吐出胶囊 → 全局快捷键秒切回会话”的可视化动效管理多任务并发。
+> 一款基于 **Tauri v2 + Live2D + Rust** 的 **macOS、Windows 与 Linux** AI Agent 桌面宠物：统一监听本机所有主流 AI Coding Agent 的任务开始与完成，用“吞进西瓜肚 → Claude Logo 吐出胶囊 → 全局快捷键秒切回会话”的可视化动效管理多任务并发。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
-[![Platform: macOS & Windows](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20x64-0078D6.svg)](#安装与使用)
+[![Platform: macOS, Windows, Linux](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-0078D6.svg)](#安装与使用)
 [![Built with Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://v2.tauri.app/)
 
 <p align="center">
@@ -65,6 +65,12 @@
 2. 启动后桌宠默认出现在主屏右下角（自动避让任务栏），内置的 `dario-hook.exe` 会自动部署至 `%USERPROFILE%\.dario-pet\bin\dario-hook.exe`。
 3. 右键系统托盘图标或点击达里奥脚下 `🔌 Hook/控制`，点击 **一键安装已检测到的 Agent Hook** 即可开始使用；默认弹出快捷键为 **`Ctrl+Shift+J`**（如与浏览器 DevTools 冲突，可在控制中心一键切换为 `Ctrl+Alt+J` 或 `Alt+Space`）。
 
+#### Linux
+
+Linux 可从源码构建 Debian 包（`.deb`）和 AppImage。安装依赖和构建方法见下方「从源码构建」。
+
+X11 支持全局光标追踪、透明区域穿透和通过窗口管理器请求聚焦。Wayland 限制全局光标读取、窗口定位和快捷键注册，桌宠会保留整窗交互，部分操作需要手动切回窗口。系统托盘依赖桌面环境的 StatusNotifier 支持，GNOME 可能需要 AppIndicator 扩展。
+
 #### macOS (Apple Silicon)
 1. 前往 [Releases](https://github.com/WcpDDD/dario-desktop-pet/releases) 下载对应版本 `DarioPet_*.dmg`。
 2. 双击挂载后将 `DarioPet.app` 拖入 `/Applications` 并启动。
@@ -82,7 +88,15 @@
 
 ### 方式二：从源码构建
 
-前置依赖：Node.js >= 20、Rust toolchain (`cargo`)；Windows 需安装 Visual Studio C++ Build Tools (MSVC) 与 WebView2 Runtime。
+前置依赖：Node.js >= 20、Rust toolchain (`cargo`)；Windows 需安装 Visual Studio C++ Build Tools (MSVC) 与 WebView2 Runtime。Linux 需要 GTK 3 和 WebKitGTK 4.1 等开发库，Debian/Ubuntu 可安装以下软件包。
+
+在 Debian/Ubuntu 上安装构建依赖
+
+```bash
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev patchelf
+```
 
 ```bash
 git clone https://github.com/WcpDDD/dario-desktop-pet.git
@@ -101,7 +115,17 @@ npm run package:dmg
 
 # Windows 一键编译并打包 NSIS (.exe) 与 MSI (.msi) 安装程序
 npm run package:win
+
+# Linux 原生打包 .deb 和 AppImage，包含 dario-hook
+npm run package:linux
+
+# 只构建 Debian 包
+npm run package:linux -- --bundles deb
 ```
+
+Linux 安装包位于 `src-tauri/target/<Rust 主机目标>/release/bundle/`，如果设置了 `CARGO_TARGET_DIR` 则位于该目录下。AppImage 打包可能需要联网下载打包工具。运行桌面版使用 `npm run tauri:dev` 前，如需测试 Hook，请先在 `src-tauri` 中执行 `cargo build --bin dario-hook`。
+
+Linux 会尝试通过 `xdg-open`（`xdg-utils`）打开目录和网页。X11 窗口聚焦依赖窗口管理器支持 EWMH，终端窗格聚焦还取决于对应终端的 CLI 和权限。原生 Wayland 下全局窗口聚焦及鼠标穿透可能不可用。
 
 ---
 
