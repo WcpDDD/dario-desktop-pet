@@ -1,9 +1,9 @@
 use crate::models::TaskItem;
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use crate::models::FocusTarget;
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use std::io::Write;
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -32,7 +32,7 @@ pub fn open_accessibility_settings() {
 #[cfg(not(target_os = "macos"))]
 pub fn open_accessibility_settings() {}
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn is_real_session_id(sid: &str) -> bool {
     let s = sid.trim();
     s.len() >= 8
@@ -42,7 +42,7 @@ fn is_real_session_id(sid: &str) -> bool {
         && !s.starts_with("tour_")
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn app_bundle_exists(app_name: &str) -> bool {
     Path::new("/Applications").join(app_name).exists()
         || dirs::home_dir()
@@ -51,13 +51,18 @@ fn app_bundle_exists(app_name: &str) -> bool {
 }
 
 /// 根据任务捕获到的宿主指纹，精准前置对应 Agent 的对应窗口 / 终端标签页 / 会话
+#[cfg(target_os = "linux")]
+pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
+    crate::focus_linux::focus_task_session(task)
+}
+
 #[cfg(target_os = "windows")]
 pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
     crate::focus_windows::focus_task_session(task)
 }
 
 /// 根据任务捕获到的 macOS 宿主指纹，精准前置对应 Agent 的对应窗口 / 终端标签页 / 会话
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
     let target = &task.focus_target;
     let workspace = target.workspace.as_deref().or(task.cwd.as_deref());
@@ -440,7 +445,7 @@ pub fn focus_task_session(task: &TaskItem) -> Result<String, String> {
     Err(format!("未能找到可聚焦的应用: {}", app_name))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 /// 按 macOS Bundle ID 激活应用并优先抬起包含项目名的窗口（绝不盲目 open <workspace> 弹新窗口）
 fn focus_ide_by_bundle_and_project(
     bundle_id: &str,
@@ -503,7 +508,7 @@ fn focus_ide_by_bundle_and_project(
     Ok(format!("已激活 {}", display_name))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 /// Cursor / Grok Build 专属精准会话跳转：
 /// 1) 若拥有真实 conversation_id，直接调用官方深度链接：`cursor://anysphere.cursor-deeplink/agent?id=<id>`
 /// 2) 兜底按 Bundle ID `com.todesktop.230313mzl4w4u92` 精准前置已有 Grok Build 窗口（绝不新开 VS Code 目录窗口）。
@@ -580,7 +585,7 @@ fn focus_cursor_or_grok_build(task: &TaskItem, project_name: Option<&str>) -> Re
     ))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 /// 从 Antigravity 本地只读索引 `~/.gemini/antigravity/conversation_summaries.db` 读取侧边栏真实会话标题
 /// 使用内嵌 rusqlite 只读参数化查询 + 120ms busy_timeout，零进程派生且不阻塞写锁
 fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String> {
@@ -617,7 +622,7 @@ fn lookup_antigravity_title_from_sqlite(conversation_id: &str) -> Option<String>
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 /// Antigravity 精准切会话：
 /// 1) 实时从 `conversation_summaries.db` 读取该 `session_id` 最新的侧边栏真实标题（避免用单条发言搜不到）；
 /// 2) 等待用户物理松开 `⌘⇧J` 的修饰键（防止在 Antigravity 窗口内按快捷键时残留 Shift 把 `⌘K` 变成 `⌘⇧K`）；
@@ -775,7 +780,7 @@ fn post_key_combo(keycode: u16, with_cmd: bool) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn read_clipboard() -> Option<String> {
     let cmd = Command::new("pbpaste");
     let out = run_cmd_timeout(cmd, Duration::from_millis(1500)).ok()?;
@@ -786,7 +791,7 @@ fn read_clipboard() -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn write_clipboard(text: &str) -> Result<(), String> {
     let mut child = Command::new("pbcopy")
         .stdin(Stdio::piped())
@@ -810,7 +815,7 @@ fn write_clipboard(text: &str) -> Result<(), String> {
     Err("pbcopy 超时".into())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn resolve_macos_app_name(agent: &str, target: &FocusTarget) -> String {
     if let Some(app) = target.app_name.as_deref().filter(|s| !s.trim().is_empty()) {
         return app.to_string();
@@ -935,7 +940,7 @@ pub(crate) fn run_cmd_timeout(mut cmd: Command, timeout: Duration) -> Result<std
     })
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn open_app(app_name: &str, path: Option<&str>) -> Result<(), String> {
     let mut cmd = Command::new("open");
     cmd.args(["-a", app_name]);
@@ -950,7 +955,7 @@ fn open_app(app_name: &str, path: Option<&str>) -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn raise_window_by_title(app_name: &str, keyword: &str) -> Result<(), String> {
     let script = format!(
         r#"tell application "{app}" to activate
@@ -976,7 +981,7 @@ fn raise_window_by_title(app_name: &str, keyword: &str) -> Result<(), String> {
     run_osascript(&script)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn run_osascript(script: &str) -> Result<(), String> {
     let mut cmd = Command::new("osascript");
     cmd.args(["-e", script]);
@@ -988,7 +993,7 @@ fn run_osascript(script: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 /// 当任务运行在 tmux 内时，反查附加到该 pane 所属 session 的外部宿主终端 client TTY，
 /// 从而让 iTerm2 / Terminal.app 可以精准切回承载 tmux 的真实标签页！
 fn resolve_tmux_client_tty(pane: &str, socket: Option<&str>) -> Option<String> {
@@ -1021,7 +1026,7 @@ fn resolve_tmux_client_tty(pane: &str, socket: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn escape_applescript(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -1052,7 +1057,7 @@ fn detect_running_browsers() -> Vec<(&'static str, &'static str, &'static str)> 
         .collect()
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 /// 精准聚焦 DeepSeek Harness (dsh web) 会话（绝不重复打开新窗口 / 新标签页！）：
 /// 1) 通过 `lsappinfo` 零权限探测当前运行中的浏览器；
 /// 2) 使用 JXA (`osascript -l JavaScript`) 动态绑定对应浏览器字典：

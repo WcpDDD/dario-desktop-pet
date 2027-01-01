@@ -183,7 +183,7 @@ fn to_file_uri(path: &Path) -> String {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn has_app_installed(app_names: &[&str]) -> bool {
     for name in app_names {
         if Path::new("/Applications").join(name).exists() {
@@ -194,6 +194,14 @@ fn has_app_installed(app_names: &[&str]) -> bool {
         }
     }
     false
+}
+
+#[cfg(target_os = "linux")]
+fn has_app_installed(app_names: &[&str]) -> bool {
+    app_names.iter().any(|name| {
+        let executable = name.strip_suffix(".app").unwrap_or(name).to_ascii_lowercase();
+        which_exists(&executable)
+    })
 }
 
 #[cfg(windows)]
@@ -1666,13 +1674,22 @@ impl AgentPlugin for DynamicCustomPlugin {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn which_exists(cmd: &str) -> bool {
-    std::process::Command::new("/usr/bin/which")
-        .arg(cmd)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    use std::os::unix::fs::PermissionsExt;
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| {
+        dir.join(cmd).metadata()
+            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn which_exists(_cmd: &str) -> bool {
+    false
 }
 
 #[cfg(windows)]

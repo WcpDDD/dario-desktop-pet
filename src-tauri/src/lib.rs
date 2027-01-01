@@ -1,16 +1,22 @@
 pub mod agent_contract;
 pub mod focus;
+#[cfg(target_os = "linux")]
+pub mod focus_linux;
 #[cfg(target_os = "windows")]
 pub mod focus_windows;
 pub mod growth;
 pub mod models;
 #[cfg(target_os = "windows")]
 pub mod platform_win;
+#[cfg(target_os = "linux")]
+pub mod platform_linux;
 pub mod plugins;
 pub mod queue;
 pub mod server;
 pub mod skins;
 pub mod taiko;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod tray_badge;
 
 use agent_contract::AgentProfile;
 use growth::{GrowthActionPayload, GrowthConfig, GrowthManager, GrowthSnapshot};
@@ -339,8 +345,9 @@ pub fn ensure_hook_binary_installed() -> PathBuf {
         let local_bin = resolve_home_dir().join(".local").join("bin");
         if target.exists() && fs::create_dir_all(&local_bin).is_ok() {
             let link = local_bin.join(bin_name);
-            let _ = fs::remove_file(&link);
-            let _ = std::os::unix::fs::symlink(&target, &link);
+            if !link.exists() && fs::symlink_metadata(&link).is_err() {
+                let _ = std::os::unix::fs::symlink(&target, &link);
+            }
         }
     }
 
@@ -351,6 +358,7 @@ fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let r = snapshot.running.len();
         let c = snapshot.completed.len();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let helpers: usize = snapshot
             .running
             .iter()
@@ -378,9 +386,10 @@ fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot) {
             let _ = tray.set_title(Some(title));
         }
 
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
-            // Windows 任务栏托盘不支持 set_title 文字，改用 tooltip + 动态数字角标图标
+            // Windows 和 Linux 使用动态数字角标，Windows 另显示 tooltip。
+            #[cfg(target_os = "windows")]
             let tip = if r == 0 && c == 0 {
                 "达里奥桌宠 · 空闲待命（点击管理 Hook / 退出）".to_string()
             } else if helpers > 0 {
@@ -391,11 +400,12 @@ fn update_tray_title<R: Runtime>(app: &AppHandle<R>, snapshot: &QueueSnapshot) {
             } else {
                 format!("达里奥桌宠 · 运行中 {} · 已完成 {}（按快捷键跳转）", r, c)
             };
+            #[cfg(target_os = "windows")]
             let _ = tray.set_tooltip(Some(tip));
             if let Ok(base_img) = Image::from_bytes(include_bytes!("../icons/tray-icon.png")) {
                 let w = base_img.width();
                 let h = base_img.height();
-                let badged = platform_win::render_tray_badge_icon(base_img.rgba(), w, h, r, c);
+                let badged = tray_badge::render_tray_badge_icon(base_img.rgba(), w, h, r, c);
                 let _ = tray.set_icon(Some(Image::new_owned(badged, w, h)));
             }
         }
@@ -455,29 +465,45 @@ fn current_cursor_pos() -> Option<(f64, f64)> {
     current_macos_cursor_pos()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn current_cursor_pos() -> Option<(f64, f64)> {
     None
 }
 
 fn spawn_click_through_watcher(app: AppHandle, core: Arc<AppCore>) {
     std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        let Some(pointer) = platform_linux::X11Pointer::connect() else {
+            // Wayland does not expose global pointer coordinates. Keep the
+            // window interactive so it can always be opened and dragged.
+            return;
+        };
         let mut last_ignore: Option<bool> = None;
         let mut last_hovered: Option<bool> = None;
         let mut last_mouse: Option<(f64, f64)> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_millis(33));
-            let Some((mx, my)) = current_cursor_pos() else {
+            #[cfg(target_os = "linux")]
+            let position = pointer.position();
+            #[cfg(not(target_os = "linux"))]
+            let position = current_cursor_pos();
+            let Some((mx, my)) = position else {
+                if last_ignore == Some(true) {
+                    if let Some(win) = app.get_webview_window("pet") {
+                        let _ = win.set_ignore_cursor_events(false);
+                    }
+                    last_ignore = Some(false);
+                }
                 continue;
             };
             // 纯内存读取已缓存的窗口坐标与缩放因子，彻底避免 30Hz 同步阻塞主线程！
             let (wx, wy, scale) = *core.pet_bounds.lock().unwrap();
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             let (lx, ly) = {
                 let s = if scale > 0.1 { scale } else { 1.0 };
                 ((mx - wx) / s, (my - wy) / s)
             };
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             let (lx, ly) = {
                 let _ = scale;
                 (mx - wx, my - wy)
@@ -615,13 +641,27 @@ fn set_active_skin(
     Ok(next)
 }
 
+fn open_directory(dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        platform_win::open_dir_in_explorer(dir);
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        platform_linux::open_default(dir.as_os_str())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(dir).spawn()
+            .map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
 #[tauri::command]
 fn open_skins_dir() -> Result<String, String> {
     let dir = skins::ensure_skins_dir_with_readme();
-    #[cfg(target_os = "windows")]
-    platform_win::open_dir_in_explorer(&dir);
-    #[cfg(not(target_os = "windows"))]
-    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    open_directory(&dir)?;
     Ok(dir.to_string_lossy().to_string())
 }
 
@@ -634,10 +674,7 @@ fn list_taiko_songs(core: State<'_, Arc<AppCore>>) -> Vec<taiko::TaikoSongDescri
 #[tauri::command]
 fn open_taiko_dir() -> Result<String, String> {
     let dir = taiko::ensure_taiko_dir_with_readme();
-    #[cfg(target_os = "windows")]
-    platform_win::open_dir_in_explorer(&dir);
-    #[cfg(not(target_os = "windows"))]
-    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    open_directory(&dir)?;
     Ok(dir.to_string_lossy().to_string())
 }
 
@@ -878,10 +915,7 @@ fn set_agent_feeder_override(
 #[tauri::command]
 fn open_agents_dir() -> Result<String, String> {
     let dir = agent_contract::ensure_agents_dir_with_readme();
-    #[cfg(target_os = "windows")]
-    platform_win::open_dir_in_explorer(&dir);
-    #[cfg(not(target_os = "windows"))]
-    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    open_directory(&dir)?;
     Ok(dir.to_string_lossy().to_string())
 }
 
@@ -1201,7 +1235,15 @@ fn position_pet_bottom_right(win: &tauri::WebviewWindow, core: &AppCore) {
             let x = (mx + screen_w - 555.0).max(mx + 12.0);
             let y = (my + screen_h - 445.0).max(my + 40.0);
             let _ = win.set_position(tauri::LogicalPosition::new(x, y));
-            *core.pet_bounds.lock().unwrap() = (x, y, scale);
+            #[cfg(target_os = "linux")]
+            {
+                let (px, py) = win.outer_position()
+                    .map(|p| (p.x as f64, p.y as f64))
+                    .unwrap_or((x * scale, y * scale));
+                *core.pet_bounds.lock().unwrap() = (px, py, scale);
+            }
+            #[cfg(not(target_os = "linux"))]
+            { *core.pet_bounds.lock().unwrap() = (x, y, scale); }
         }
     }
     // 兜底强制恢复穿透状态（仅在系统支持光标穿透轮询且用户开启时生效，避免不支持平台误锁死）
@@ -1287,7 +1329,7 @@ fn reveal_plugin_config(plugin_id: String) -> Result<(), String> {
             platform_win::open_dir_in_explorer(parent);
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         if path.exists() {
             let _ = std::process::Command::new("open").args(["-R", &path.to_string_lossy()]).spawn();
@@ -1295,6 +1337,11 @@ fn reveal_plugin_config(plugin_id: String) -> Result<(), String> {
             let _ = fs::create_dir_all(parent);
             let _ = std::process::Command::new("open").arg(parent).spawn();
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        open_directory(parent)?;
     }
     Ok(())
 }
@@ -1688,13 +1735,13 @@ pub fn run() {
                         tauri::WindowEvent::Moved(pos) => {
                             let scale = pet_for_ev.scale_factor().unwrap_or_else(|_| core_bounds.pet_bounds.lock().unwrap().2);
                             let mut b = core_bounds.pet_bounds.lock().unwrap();
-                            #[cfg(target_os = "windows")]
+                            #[cfg(any(target_os = "windows", target_os = "linux"))]
                             {
                                 b.0 = pos.x as f64;
                                 b.1 = pos.y as f64;
                                 b.2 = scale;
                             }
-                            #[cfg(not(target_os = "windows"))]
+                            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
                             {
                                 b.0 = pos.x as f64 / scale;
                                 b.1 = pos.y as f64 / scale;
@@ -1704,7 +1751,7 @@ pub fn run() {
                         tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                             let mut b = core_bounds.pet_bounds.lock().unwrap();
                             b.2 = *scale_factor;
-                            #[cfg(target_os = "windows")]
+                            #[cfg(any(target_os = "windows", target_os = "linux"))]
                             if let Ok(outer) = pet_for_ev.outer_position() {
                                 b.0 = outer.x as f64;
                                 b.1 = outer.y as f64;
@@ -1786,10 +1833,7 @@ pub fn run() {
                     }
                     if id == "open_skins_dir" {
                         let dir = skins::ensure_skins_dir_with_readme();
-                        #[cfg(target_os = "windows")]
-                        platform_win::open_dir_in_explorer(&dir);
-                        #[cfg(not(target_os = "windows"))]
-                        let _ = std::process::Command::new("open").arg(dir).spawn();
+                        let _ = open_directory(&dir);
                         return;
                     }
 

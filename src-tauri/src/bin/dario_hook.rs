@@ -6,6 +6,10 @@
 //! - 自动采集 macOS / Windows 宿主终端与 IDE 聚焦指纹（iTerm2 / tmux / Kitty / WezTerm / Windows Terminal / 父进程树 / Workspace）
 //! - 无论桌宠是否启动，永远静默 exit 0（--json-ack 时输出 `{}`），绝对不阻塞或破坏任何 Agent
 
+#[cfg(target_os = "linux")]
+#[path = "../linux_process.rs"]
+mod linux_process;
+
 use serde_json::{json, Value};
 use std::env;
 use std::io::{IsTerminal, Read, Write};
@@ -459,6 +463,11 @@ fn main() {
         env::var("__CFBundleIdentifier").ok()
     };
     let wt_session = env::var("WT_SESSION").ok().filter(|s| !s.trim().is_empty());
+    #[cfg(target_os = "linux")]
+    let (parent_exe, parent_pid) = linux_process::find_host(
+        std::path::Path::new("/proc"), std::process::id(),
+    ).map(|(exe, pid)| (Some(exe), Some(pid))).unwrap_or((None, None));
+    #[cfg(not(target_os = "linux"))]
     let (parent_exe, parent_pid) = detect_windows_parent_host();
     let tty_dev = detect_controlling_tty();
     let tmux_socket = env::var("TMUX")
@@ -600,7 +609,7 @@ fn infer_app_name(
         } else if tp.contains("apple_terminal") {
             return Some("Terminal".into());
         } else if tp.contains("vscode") {
-            if let Some(mapped) = parent_exe.and_then(map_windows_exe_to_app_name) {
+            if let Some(mapped) = parent_exe.and_then(map_host_exe_to_app_name) {
                 return Some(mapped);
             }
             return Some("Visual Studio Code".into());
@@ -610,13 +619,17 @@ fn infer_app_name(
     if wt_session.is_some() {
         return Some("Windows Terminal".into());
     }
-    if let Some(mapped) = parent_exe.and_then(map_windows_exe_to_app_name) {
+    if let Some(mapped) = parent_exe.and_then(map_host_exe_to_app_name) {
         return Some(mapped);
     }
     None
 }
 
-fn map_windows_exe_to_app_name(exe: &str) -> Option<String> {
+fn map_host_exe_to_app_name(exe: &str) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(label) = linux_process::host_label(exe) {
+        return Some(label.into());
+    }
     match exe.to_lowercase().as_str() {
         "cursor.exe" => Some("Cursor".into()),
         "windsurf.exe" => Some("Windsurf".into()),
@@ -725,7 +738,7 @@ fn detect_windows_parent_host() -> (Option<String>, Option<u32>) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn detect_windows_parent_host() -> (Option<String>, Option<u32>) {
     (None, None)
 }

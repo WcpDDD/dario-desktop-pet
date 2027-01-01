@@ -52,6 +52,7 @@ function runHook(args, { stdin = '', env = {}, targetPort = port } = {}) {
     const cleanEnv = { ...process.env };
     for (const k of [
       '__CFBundleIdentifier',
+      'CODEX_INTERNAL_ORIGINATOR_OVERRIDE',
       'TERM_PROGRAM',
       'ITERM_SESSION_ID',
       'TMUX',
